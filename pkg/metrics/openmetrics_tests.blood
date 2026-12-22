@@ -133,6 +133,7 @@ test "OpenMetrics counter counterparts collide with gauges and histograms in bot
     defer fc_bytes.close()
     om_assert_gauge_err(try reg.gauge("f_bytes_total", "clash"), Error.DuplicateMetric)
     om_assert_hist_err(try reg.histogram("f_bytes", "clash", [1.0]), Error.DuplicateMetric)
+    om_assert_hist_err(try reg.histogram("f_bytes_total", "clash", [1.0]), Error.DuplicateMetric)
     let g_dir_total: Gauge = reg.gauge("f_dir_total", "h")?
     defer g_dir_total.close()
     om_assert_float_counter_err(try reg.float_counter("f_dir", "clash"), Error.DuplicateMetric)
@@ -248,7 +249,9 @@ test "Registry.contains reports only registered families, not reserved counterpa
     assert reg.contains("only_base")
     assert !reg.contains("only_base_total")
     assert reg.contains("hist_only")
-    assert !reg.contains("hist_bucket")
+    assert !reg.contains("hist_only_bucket")
+    assert !reg.contains("hist_only_sum")
+    assert !reg.contains("hist_only_count")
     assert reg.len() == 2u64
 }
 
