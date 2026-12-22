@@ -118,6 +118,9 @@ pub fn Limiter.available_tokens(lim: Limiter, now_ns: u64) -> u64 {
 @inline
 pub fn Limiter.reset(mut lim: Limiter) {
     lim.state = bucket_state_new()
+    lim.rate_change_count = 0u8
+    lim.prev_rate_change_ns = 0u64
+    lim.rate_change_ns = 0u64
 }
 
 /// Updates `lim`'s replenishment rate and burst capacity as of `now_ns`, preserving current token
@@ -126,11 +129,6 @@ pub fn Limiter.set_config(mut lim: Limiter, now_ns: u64, config: Config) {
     let old_p: RateParams = lim.params
     let new_p: RateParams = rate_params_new(config)
     if old_p.rate == new_p.rate && old_p.burst == new_p.burst {
-        return
-    }
-    if new_p.rate.is_unlimited() {
-        lim.params = new_p
-        lim.state = bucket_state_new()
         return
     }
     // Capture current state at `now_ns` under `old_p`.
@@ -146,6 +144,11 @@ pub fn Limiter.set_config(mut lim: Limiter, now_ns: u64, config: Config) {
     lim.rate_change_count = rc_count
     lim.prev_rate_change_ns = rc_prev
     lim.rate_change_ns = rc_ns
+    if new_p.rate.is_unlimited() {
+        lim.params = new_p
+        lim.state = bucket_state_new()
+        return
+    }
     if old_p.rate.is_unlimited() {
         // Was full / unlimited -> starts full under new config.
         lim.params = new_p
