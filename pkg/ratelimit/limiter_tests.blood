@@ -499,7 +499,7 @@ priv fn cancel_after_set_rate_case(t: u64) {
     assert fast.reserve(t, 149) == .Denied { retry_after_ns: 150 }
     fast.cancel(t, fc)
     assert fast.reserve(t, 99) == .Denied { retry_after_ns: 100 }
-    let (exp_fast_hi, exp_fast_lo): (u64, u64) = u64_add_u128(t, 50u64)
+    let (exp_fast_hi, exp_fast_lo, _): (u64, u64, bool) = u128_add_u64_sat(0u64, t, 50u64)
     assert fast.state.last_event_hi == exp_fast_hi
         && fast.state.last_event_ns == exp_fast_lo
 
@@ -523,7 +523,7 @@ priv fn cancel_after_set_rate_case(t: u64) {
     part.cancel(t, pb)
     assert part.state.debt_hi == 0u64 && part.state.debt_lo == 240u64
     assert part.state.debt_rem == 0u64
-    let (exp_part_hi, exp_part_lo): (u64, u64) = u64_add_u128(t, 220u64)
+    let (exp_part_hi, exp_part_lo, _): (u64, u64, bool) = u128_add_u64_sat(0u64, t, 220u64)
     assert part.state.last_event_hi == exp_part_hi
         && part.state.last_event_ns == exp_part_lo
     part.cancel(t, pa)
@@ -564,7 +564,8 @@ test "Limiter cancel after set_rate compares in common rate basis near u64.MAX" 
     assert under.state.debt_lo == 5u64
     assert under.state.last_event_hi == 0u64 && under.state.last_event_ns == std.u64.MAX
 
-    // Genuine sat_reprice underflow (floored def_new) must not roll back last_event.
+    // Sole pending reservation under forward projection:
+    // B_fwd = floor(99 * 3 / 100) = 2 == tail_in_new = 2 rolls last_event back exactly.
     let uf0: u64 = std.u64.MAX - 1u64
     let uflow: Limiter = Limiter.new(Config { rate: must_rate_every(100), burst: 1 })
     let ufa: Reservation = must_reserved(uflow.reserve(uf0, 100))
@@ -574,7 +575,22 @@ test "Limiter cancel after set_rate compares in common rate basis near u64.MAX" 
     assert uflow.state.last_event_hi == 1u64 && uflow.state.last_event_ns == 1u64
     uflow.cancel(std.u64.MAX, ufb)
     assert uflow.state.debt_lo == 2u64
-    assert uflow.state.last_event_hi == 1u64 && uflow.state.last_event_ns == 1u64
+    assert uflow.state.last_event_hi == 0u64
+        && uflow.state.last_event_ns == std.u64.MAX
+
+    // Genuine tail_in_new < res_fwd underflow across two same-instant rate changes must not
+    // roll back last_event.
+    let gt_t: u64 = std.u64.MAX - 1u64
+    let gt_lim: Limiter = Limiter.new(Config { rate: must_rate_every(4), burst: 1 })
+    let gt_a: Reservation = must_reserved(gt_lim.reserve(gt_t, 100))
+    let gt_b: Reservation = must_reserved(gt_lim.reserve(gt_t, 100))
+    assert gt_a.wait_ns == 0 && gt_b.wait_ns == 4
+    gt_lim.set_rate(std.u64.MAX, must_rate_every(2))
+    gt_lim.set_rate(std.u64.MAX, must_rate_every(3))
+    assert gt_lim.state.last_event_hi == 1u64 && gt_lim.state.last_event_ns == 0u64
+    gt_lim.cancel(std.u64.MAX, gt_b)
+    assert gt_lim.state.debt_lo == 1u64
+    assert gt_lim.state.last_event_hi == 1u64 && gt_lim.state.last_event_ns == 0u64
 
     // Exact u64.MAX tail: last_event_hi == 0 and last_event_ns == u64.MAX is still sat_reprice.
     let max_t: u64 = std.u64.MAX - 100u64
@@ -641,7 +657,8 @@ test "Limiter cancel after set_rate compares in common rate basis near u64.MAX" 
     assert inex_lim.reserve(std.u64.MAX, 1) == .Denied { retry_after_ns: 2 }
     assert inex_lim.state.last_event_hi == 1u64 && inex_lim.state.last_event_ns == 0u64
 
-    // Inexact upward conversion: ceil(2/3) yields 7 ns debt; floor would leave 6 ns.
+    // Inexact tail conversion: ceil(4 * 2 / 3) = ceil(8/3) = 3. Under forward projection,
+    // B_fwd = floor(1 * 3 / 2) = 1 against tail_in_new = 4, so after_new = 3 and debt_lo == 7.
     let ic_t: u64 = std.u64.MAX - 1u64
     let ic_lim: Limiter = Limiter.new(Config { rate: must_rate_every(2), burst: 1 })
     let ic_a: Reservation = must_reserved(ic_lim.reserve(ic_t, 10_000))
@@ -654,7 +671,8 @@ test "Limiter cancel after set_rate compares in common rate basis near u64.MAX" 
     assert ic_lim.state.debt_lo == 7u64
     assert ic_lim.state.last_event_hi == 1u64 && ic_lim.state.last_event_ns == 3u64
 
-    // Exact ceil match with tail_inexact still blocks reprice_aligned rollback.
+    // Sole pending reservation with exact forward projection:
+    // B_fwd = floor(3 / 2) = 1 == tail_in_new = 1 rolls last_event back exactly.
     let ix_t: u64 = std.u64.MAX - 1u64
     let ix_lim: Limiter = Limiter.new(Config { rate: must_rate_every(2), burst: 1 })
     let ix_a: Reservation = must_reserved(ix_lim.reserve(ix_t, 10_000))
@@ -663,9 +681,24 @@ test "Limiter cancel after set_rate compares in common rate basis near u64.MAX" 
     ix_lim.set_rate(std.u64.MAX, must_rate_every(3))
     assert ix_lim.state.last_event_hi == 1u64 && ix_lim.state.last_event_ns == 0u64
     ix_lim.cancel(std.u64.MAX, ix_b)
-    assert ix_lim.state.last_event_hi == 1u64 && ix_lim.state.last_event_ns == 0u64
+    assert ix_lim.state.last_event_hi == 0u64
+        && ix_lim.state.last_event_ns == std.u64.MAX
 
-    // Elapsed time across a rate change blocks reprice_aligned rollback.
+    // Chained cancels after a rate change roll back both reservations cleanly.
+    let cc_t: u64 = std.u64.MAX - 1u64
+    let cc_lim: Limiter = Limiter.new(Config { rate: must_rate_every(2), burst: 1 })
+    let cc_a: Reservation = must_reserved(cc_lim.reserve(cc_t, 10_000))
+    let cc_b: Reservation = must_reserved(cc_lim.reserve(cc_t, 10_000))
+    let cc_c: Reservation = must_reserved(cc_lim.reserve(cc_t, 10_000))
+    assert cc_a.wait_ns == 0 && cc_b.wait_ns == 2 && cc_c.wait_ns == 4
+    cc_lim.set_rate(std.u64.MAX, must_rate_every(3))
+    cc_lim.cancel(std.u64.MAX, cc_c)
+    cc_lim.cancel(std.u64.MAX, cc_b)
+    assert cc_lim.check(std.u64.MAX) == .Denied { retry_after_ns: 1 }
+    assert cc_lim.state.last_event_hi == 0u64
+        && cc_lim.state.last_event_ns == std.u64.MAX
+
+    // Rollback is blocked because elap_c remains pending (tail_in_new > res_fwd).
     let elap_t: u64 = std.u64.MAX - 1u64
     let elap_lim: Limiter = Limiter.new(Config { rate: must_rate_every(1), burst: 2 })
     let elap_a: Reservation = must_reserved(elap_lim.reserve_n(elap_t, 2, 10_000))
@@ -803,6 +836,66 @@ test "Limiter cancel after set_rate compares in common rate basis near u64.MAX" 
     mid_lim.cancel(mid_t1, mid_b)
     assert mid_lim.state.last_event_hi == 0u64
         && mid_lim.state.last_event_ns == std.u64.MAX
+
+    // Fractional exact over preserved via wait_rem_sub: cancelling a reservation with exact
+    // wait 1.5 ns (ceiling 2 ns) must not refund a whole token.
+    let fr_ex_t: u64 = std.u64.MAX - 1u64
+    let fr_ex: Limiter = Limiter.new(Config { rate: must_rate_per_period(2, 1), burst: 1 })
+    let fr_r1: Reservation = must_reserved(fr_ex.reserve(fr_ex_t, 10_000))
+    let fr_r2: Reservation = must_reserved(fr_ex.reserve(fr_ex_t, 10_000))
+    let fr_r3: Reservation = must_reserved(fr_ex.reserve(fr_ex_t, 10_000))
+    let fr_rb: Reservation = must_reserved(fr_ex.reserve(fr_ex_t, 10_000))
+    assert fr_r1.wait_ns == 0 && fr_r2.wait_ns == 1 && fr_r3.wait_ns == 1
+    assert fr_rb.wait_ns == 2u64
+    fr_ex.set_rate(fr_ex_t, must_rate_every(100))
+    let fr_rc: Reservation = must_reserved(fr_ex.reserve(std.u64.MAX, 10_000))
+    assert fr_rc.wait_ns == 399u64
+    fr_ex.cancel(std.u64.MAX, fr_rb)
+    assert fr_ex.check(std.u64.MAX) == .Denied { retry_after_ns: 499 }
+    assert fr_ex.state.last_event_hi == 1u64 && fr_ex.state.last_event_ns == 398u64
+
+    // Saturated last_event == (u64.MAX, u64.MAX) with cleared provenance fails closed.
+    let g1_lim: Limiter = Limiter.new(Config {
+        rate: must_rate_per_period(3, std.u64.MAX - 1u64),
+        burst: std.u64.MAX,
+    })
+    let g1_a: Reservation = must_reserved(g1_lim.reserve_n(0, std.u64.MAX, std.u64.MAX))
+    let g1_b: Reservation = must_reserved(g1_lim.reserve_n(0, std.u64.MAX, std.u64.MAX))
+    let g1_c: Reservation = must_reserved(g1_lim.reserve_n(0, std.u64.MAX, std.u64.MAX))
+    g1_lim.set_config(0, Config { rate: must_rate_every(1), burst: 1000 })
+    let g1_r0: Reservation = must_reserved(g1_lim.reserve_n(1500, 1000, std.u64.MAX))
+    let g1_r1: Reservation = must_reserved(g1_lim.reserve_n(1500, 250, std.u64.MAX))
+    let g1_r2: Reservation = must_reserved(g1_lim.reserve_n(1500, 250, std.u64.MAX))
+    g1_lim.cancel(1500, g1_r0)
+    assert !g1_lim.state.last_event_from_debt
+    assert g1_lim.state.last_event_hi == std.u64.MAX
+        && g1_lim.state.last_event_ns == std.u64.MAX
+    let g1_d_hi: u64 = g1_lim.state.debt_hi
+    let g1_d_lo: u64 = g1_lim.state.debt_lo
+    g1_lim.cancel(1500, g1_r1)
+    assert g1_lim.state.debt_hi == g1_d_hi && g1_lim.state.debt_lo == g1_d_lo
+    assert g1_lim.state.last_event_hi == std.u64.MAX
+        && g1_lim.state.last_event_ns == std.u64.MAX
+    assert g1_lim.reserve_n(1500, 750, std.u64.MAX) == .Denied { retry_after_ns: std.u64.MAX }
+
+    // Saturated res_fwd across a rate change fails closed and leaves debt unchanged.
+    let g2_lim: Limiter = Limiter.new(Config {
+        rate: must_rate_per_period(3, std.u64.MAX - 1u64),
+        burst: std.u64.MAX,
+    })
+    let g2_a: Reservation = must_reserved(g2_lim.reserve_n(0, std.u64.MAX, std.u64.MAX))
+    let g2_b: Reservation = must_reserved(g2_lim.reserve_n(0, std.u64.MAX, std.u64.MAX))
+    let g2_c: Reservation = must_reserved(g2_lim.reserve_n(0, std.u64.MAX, std.u64.MAX))
+    g2_lim.set_config(1, Config { rate: must_rate_per_period(2, 1), burst: 2 })
+    let g2_r1: Reservation = must_reserved(g2_lim.reserve_n(2, 2, std.u64.MAX))
+    g2_lim.set_config(2, Config { rate: must_rate_every(1000), burst: 100 })
+    let g2_r2: Reservation = must_reserved(g2_lim.reserve_n(100_002, 100, std.u64.MAX))
+    let g2_d_hi: u64 = g2_lim.state.debt_hi
+    let g2_d_lo: u64 = g2_lim.state.debt_lo
+    g2_lim.cancel(100_002, g2_r1)
+    assert g2_lim.state.debt_hi == g2_d_hi && g2_lim.state.debt_lo == g2_d_lo
+    assert g2_lim.state.last_event_hi == std.u64.MAX
+        && g2_lim.state.last_event_ns == std.u64.MAX
 
     // reset() clears rate-change history and returns lim to its initial state for its config.
     tri_lim.reset()

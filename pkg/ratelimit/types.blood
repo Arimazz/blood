@@ -258,13 +258,18 @@ pub struct Reservation {
     priv rate_den: u64,
     priv zero_rate: bool,
     /// Exact 128-bit ceiling wait (`ceil(over)`), saturating at `2^128 - 1`, preserved when
-    /// `wait_ns` saturates at `std.u64.MAX`. Defaulted to `0` for immediate (`wait_ns == 0`)
-    /// reservations.
+    /// `wait_ns` saturates at `std.u64.MAX`. Defaulted to `0` for `wait_hi == 0`
+    /// reservations (including immediate and `AtomicLimiter` reservations).
     priv wait_hi: u64 = 0u64,
-    /// Low word of the exact ceiling wait, only set when `wait_hi > 0` (otherwise `0`, with
-    /// `wait_ns` carrying the exact wait), matching the default on all `wait_hi == 0`
+    /// Low word of the exact ceiling wait, populated only when `wait_hi > 0` (otherwise `0`,
+    /// with `wait_ns` carrying the exact wait), matching the default on all `wait_hi == 0`
     /// reservations.
     priv wait_lo: u64 = 0u64,
+    /// Exact rounding delta `rate_num - over.rem` subtracted from `(wait_hi, wait_lo)` (over
+    /// denominator `rate_num`) to recover the unrounded fractional wait `over` when `over.rem > 0`
+    /// and the 128-bit ceiling did not clamp at `2^128 - 1`. Defaulted to `0` on whole-ns and
+    /// `AtomicLimiter` reservations.
+    priv wait_rem_sub: u64 = 0u64,
 }
 
 /// Returns `true` when `r` requires no waiting (`r.wait_ns == 0`).
