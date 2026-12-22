@@ -171,9 +171,8 @@ priv fn rat_to_tokens_floor(t: RatTime, num: u64, den: u64) -> u64 requires num 
 /// duration representing the SAME token count under `(new_num, new_den)`:
 /// `new_t = t * (old_num / old_den) * (new_den / new_num)`.
 /// Preserves whole + fractional token debt across `set_rate` / `set_burst`, saturating at `u128` max
-/// if needed. The returned value is truncated (rounded down); also reports whether the result was
-/// truncated (rounded down) or saturated (inexact) (`true`) so callers can distinguish an exact
-/// conversion from a conservative one.
+/// if needed. Returns (floor_val, inexact_or_sat), where the flag is true when fractional
+/// truncation occurred or the result saturated to max RatTime.
 priv fn rat_convert_rate_checked(
     t: RatTime,
     old_num: u64,
@@ -235,6 +234,38 @@ priv fn rat_convert_rate(
     val
 }
 
+/// Converts a rational duration upward (ceiling) across a rate change, returning
+/// `(ceil_val, inexact_or_sat)`.
+priv fn rat_convert_rate_ceil(
+    t: RatTime,
+    old_num: u64,
+    old_den: u64,
+    new_num: u64,
+    new_den: u64,
+) -> (RatTime, bool) requires old_num > 0 && old_den > 0 && new_num > 0 && new_den > 0 {
+    let (floor_val, inexact): (RatTime, bool) = rat_convert_rate_checked(
+        t,
+        old_num,
+        old_den,
+        new_num,
+        new_den,
+    )
+    if !inexact {
+        return (floor_val, false)
+    }
+    let ulp: RatTime = if new_num == 1u64 {
+        RatTime { hi: 0, lo: 1, rem: 0 }
+    } else {
+        RatTime { hi: 0, lo: 0, rem: 1 }
+    }
+    let (val, ovf): (RatTime, bool) = rat_add(floor_val, ulp, new_num)
+    if ovf {
+        (RatTime { hi: std.u64.MAX, lo: std.u64.MAX, rem: new_num - 1 }, true)
+    } else {
+        (val, true)
+    }
+}
+
 /// Precomputed immutable rate/burst parameters shared by [[Limiter]], [[KeyedLimiter]], and
 /// [[ShardedKeyedLimiter]].
 @derive(Eq, Show, Copy)
@@ -290,6 +321,14 @@ priv fn u64_add_u128(a: u64, b: u64) -> (u64, u64) {
     let (lo, carry): (u64, bool) = a.carrying_add(b, false)
     let hi: u64 = if carry { 1u64 } else { 0u64 }
     (hi, lo)
+}
+
+/// Adds a 64-bit unsigned integer to a 128-bit `(hi, lo)` pair, returning `(hi, lo, saturated)`.
+@inline
+priv fn u128_add_u64_sat(hi: u64, lo: u64, add: u64) -> (u64, u64, bool) {
+    let (nlo, c): (u64, bool) = lo.carrying_add(add, false)
+    let (nhi, ovf): (u64, bool) = hi.carrying_add(0u64, c)
+    if ovf { (std.u64.MAX, std.u64.MAX, true) } else { (nhi, nlo, false) }
 }
 
 /// Computes exact `min(base_ns + ceil(wait), 2^128 - 1)` as a `(hi, lo)` pair.
@@ -563,7 +602,12 @@ priv fn bucket_reserve_n(
     } else {
         rat_zero()
     }
-    let wait_ns: u64 = if has_wait { rat_ceil_u64(over) } else { 0u64 }
+    let (wait_hi, wait_lo): (u64, u64) = if has_wait {
+        rat_ceil_add_u64_128(0u64, over)
+    } else {
+        (0u64, 0u64)
+    }
+    let wait_ns: u64 = if wait_hi > 0u64 { std.u64.MAX } else { wait_lo }
     if wait_ns > max_wait_ns {
         return .Denied { retry_after_ns: wait_ns }
     }
@@ -573,11 +617,7 @@ priv fn bucket_reserve_n(
     st.debt_lo = next_d.lo
     st.debt_rem = next_d.rem
     let ready_at_ns: u64 = std.u64.saturating_add(eff_now, wait_ns)
-    let (ev_hi, ev_lo): (u64, u64) = if has_wait {
-        rat_ceil_add_u64_128(eff_now, over)
-    } else {
-        (0u64, eff_now)
-    }
+    let (ev_hi, ev_lo, _): (u64, u64, bool) = u128_add_u64_sat(wait_hi, wait_lo, eff_now)
     if ev_hi > st.last_event_hi || (ev_hi == st.last_event_hi && ev_lo > st.last_event_ns) {
         st.last_event_hi = ev_hi
         st.last_event_ns = ev_lo
@@ -594,6 +634,8 @@ priv fn bucket_reserve_n(
         rate_num: p.rate.num,
         rate_den: p.rate.den,
         zero_rate: false,
+        wait_hi,
+        wait_lo: if wait_hi > 0u64 { wait_lo } else { 0u64 },
     })
 }
 
@@ -641,23 +683,34 @@ priv fn bucket_cancel_with_rate_history(
     }
     // Compute the remaining wait after `res` in `res`'s rate basis across three cases:
     // 1. `sat_reprice` (`rate_changed && res >= std.u64.MAX && last_event >= std.u64.MAX` with
-    //    at least one strictly `> std.u64.MAX`): use the unrounded `cur_wait` when
-    //    `last_event_from_debt` holds and
+    //    at least one strictly `> std.u64.MAX`): both equal to `std.u64.MAX` fall through to
+    //    exact `after_ev = 0` because `Reservation` retains full 128-bit `(wait_hi, wait_lo)`.
+    //    Use the unrounded `cur_wait` when `last_event_from_debt` holds and
     //    `last_event == rat_ceil_add_u64_128(st.last_ns, cur_wait)` (or when
-    //    `last_ev_wait <= cur_wait`), and `last_ev_wait` otherwise; convert `tail_wait` upward
-    //    (rounding up) on inexact or saturated conversion, for all representable values
-    //    (clamping at max `RatTime` on overflow), so `after_rat` is never underestimated; roll
-    //    back `last_event` only when `!tail_inexact && elapsed_at_issue_rate` and
-    //    `tail_wait_old == res_rem_wait` (zero remainder). `elapsed_at_issue_rate` holds when
-    //    all elapsed time since `res.issued_at_ns` occurred before the latest rate change, with
-    //    zero time elapsed at the new rate. `res_rem_wait` subtracts wall-clock `since_issue` in
-    //    `res`'s original rate basis, matching existing behavior.
-    // 2. Saturated waits (`res_wait_sat` outside `sat_reprice`): conservative
+    //    `last_ev_wait <= cur_wait`), and `last_ev_wait` otherwise. When `single_span` holds
+    //    (exactly one distinct-timestamp rate change lies in `[res.issued_at_ns, st.last_ns]`,
+    //    with strict `res.issued_at_ns > prev_rate_change_ns` when `rate_change_count >= 2`
+    //    so a reservation issued at `prev_rate_change_ns` before that change cannot slip in),
+    //    project both sides onto `rate_change_ns` (`tail_wait + elapsed_new` in `p.rate`,
+    //    converted once upward via `rat_convert_rate_ceil`, vs `res_wait - elapsed_old` in
+    //    `res.rate`); otherwise subtract wall-clock `since_issue` from `res_wait` and
+    //    disallow `reprice_aligned` rollback. Convert `tail_wait` upward on inexact or
+    //    saturated conversion, for all representable values (clamping at max `RatTime` on
+    //    overflow), so `after_rat` is never underestimated. Roll back `last_event` only when
+    //    `single_span && !tail_inexact && !rat_is_zero(res_rem_wait) && tail_wait_old ==
+    //    res_rem_wait`.
+    // 2. Saturated waits (`res_wait_sat` outside `sat_reprice`): triggered only when a 128-bit
+    //    event timestamp itself reaches or saturates at `2^128 - 1`; conservative
     //    `max(after_ev, after_rat)` fallback sharing `tail_wait`.
-    // 3. Everywhere else (including non-saturating timestamps like `t = 0`): raw 128-bit
+    // 3. Everywhere else (including non-saturating timestamps like `t = 0`): exact 128-bit
     //    wall-clock `after_ev`.
     let res_cost: RatTime = RatTime { hi: res.cost_hi, lo: res.cost_lo, rem: res.cost_rem }
-    let (res_hi, res_lo): (u64, u64) = u64_add_u128(res.issued_at_ns, res.wait_ns)
+    let res_wait_lo: u64 = if res.wait_hi > 0u64 { res.wait_lo } else { res.wait_ns }
+    let (res_hi, res_lo, add_ovf): (u64, u64, bool) = u128_add_u64_sat(
+        res.wait_hi,
+        res_wait_lo,
+        res.issued_at_ns,
+    )
     let after_ev: RatTime = u128_sub_sat_rat(st.last_event_hi, st.last_event_ns, res_hi, res_lo)
     let rate_changed: bool = res.rate_num != p.rate.num || res.rate_den != p.rate.den
     let res_at_or_above_max: bool = res_hi > 0u64 || res_lo == std.u64.MAX
@@ -666,7 +719,8 @@ priv fn bucket_cancel_with_rate_history(
         && res_at_or_above_max
         && ev_at_or_above_max
         && (res_hi > 0u64 || st.last_event_hi > 0u64)
-    let res_wait_sat: bool = res.wait_ns == std.u64.MAX
+    let res_wait_sat: bool = add_ovf
+        || (res_hi == std.u64.MAX && res_lo == std.u64.MAX)
         || (st.last_event_hi == std.u64.MAX && st.last_event_ns == std.u64.MAX)
     let (after, is_latest): (RatTime, bool) = if sat_reprice || res_wait_sat {
         let cur_wait: RatTime = rat_sub_sat(cur, p.burst_time, p.rate.num)
@@ -682,41 +736,49 @@ priv fn bucket_cancel_with_rate_history(
         } else {
             last_ev_wait
         }
-        let (tail_wait_floor, tail_inexact): (RatTime, bool) = rat_convert_rate_checked(
-            tail_wait,
+        let single_span: bool = rate_changed
+            && (rate_change_count == 1u8
+                || (rate_change_count >= 2u8 && res.issued_at_ns > prev_rate_change_ns))
+            && res.issued_at_ns <= rate_change_ns
+            && st.last_ns >= rate_change_ns
+        let (tail_in_new, rc_ovf, res_rem_wait): (RatTime, bool, RatTime) = if single_span {
+            // Project both sides onto the sole rate-change instant `rate_change_ns`:
+            // add `elapsed_new` back to `tail_wait` in `p.rate` (converting once to avoid
+            // double-rounding), and subtract `elapsed_old` from `res`'s 128-bit wait in `res.rate`.
+            let elapsed_old: u64 = rate_change_ns - res.issued_at_ns
+            let elapsed_new: u64 = st.last_ns - rate_change_ns
+            let (projected, ovf): (RatTime, bool) = rat_add(
+                tail_wait,
+                RatTime { hi: 0, lo: elapsed_new, rem: 0 },
+                p.rate.num,
+            )
+            let rem_at_rc: RatTime = u128_sub_sat_rat(res.wait_hi, res_wait_lo, 0u64, elapsed_old)
+            if ovf {
+                (RatTime { hi: std.u64.MAX, lo: std.u64.MAX, rem: p.rate.num - 1 }, true, rem_at_rc)
+            } else {
+                (projected, false, rem_at_rc)
+            }
+        } else {
+            let since_issue: u64 = std.u64.saturating_sub(st.last_ns, res.issued_at_ns)
+            let rem_now: RatTime = u128_sub_sat_rat(res.wait_hi, res_wait_lo, 0u64, since_issue)
+            (tail_wait, false, rem_now)
+        }
+        let (tail_wait_old, conv_inexact): (RatTime, bool) = rat_convert_rate_ceil(
+            tail_in_new,
             p.rate.num,
             p.rate.den,
             res.rate_num,
             res.rate_den,
         )
-        let tail_wait_old: RatTime = if tail_inexact {
-            let ulp: RatTime = if res.rate_num == 1u64 {
-                RatTime { hi: 0, lo: 1, rem: 0 }
-            } else {
-                RatTime { hi: 0, lo: 0, rem: 1 }
-            }
-            let (bumped, ovf): (RatTime, bool) = rat_add(tail_wait_floor, ulp, res.rate_num)
-            if ovf {
-                RatTime { hi: std.u64.MAX, lo: std.u64.MAX, rem: res.rate_num - 1 }
-            } else {
-                bumped
-            }
-        } else {
-            tail_wait_floor
-        }
-        let since_issue: u64 = std.u64.saturating_sub(st.last_ns, res.issued_at_ns)
-        let elapsed_at_issue_rate: bool = since_issue == 0u64
-            || (st.last_ns == rate_change_ns
-                && (rate_change_count == 1u8
-                    || (rate_change_count >= 2u8 && res.issued_at_ns >= prev_rate_change_ns)))
-        let res_rem_wait: u64 = std.u64.saturating_sub(res.wait_ns, since_issue)
-        let after_rat: RatTime = rat_sub_u64_sat(tail_wait_old, res_rem_wait)
+        let tail_inexact: bool = rc_ovf || conv_inexact
+        let after_rat: RatTime = rat_sub_sat(tail_wait_old, res_rem_wait, res.rate_num)
         if sat_reprice {
-            let reprice_aligned: bool = !tail_inexact
-                && elapsed_at_issue_rate
-                && tail_wait_old.hi == 0u64
-                && tail_wait_old.lo == res_rem_wait
-                && tail_wait_old.rem == 0u64
+            let reprice_aligned: bool = single_span
+                && !tail_inexact
+                && !rat_is_zero(res_rem_wait)
+                && tail_wait_old.hi == res_rem_wait.hi
+                && tail_wait_old.lo == res_rem_wait.lo
+                && tail_wait_old.rem == res_rem_wait.rem
             (after_rat, reprice_aligned)
         } else {
             let after_sat: RatTime = if rat_le(after_ev, after_rat) {

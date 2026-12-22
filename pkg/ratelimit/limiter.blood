@@ -131,6 +131,11 @@ pub fn Limiter.set_config(mut lim: Limiter, now_ns: u64, config: Config) {
     if old_p.rate == new_p.rate && old_p.burst == new_p.burst {
         return
     }
+    if new_p.rate.is_unlimited() {
+        lim.params = new_p
+        lim.reset()
+        return
+    }
     // Capture current state at `now_ns` under `old_p`.
     let eff_now: u64 = if now_ns > lim.state.last_ns { now_ns } else { lim.state.last_ns }
     let rc_changed: bool = old_p.rate != new_p.rate
@@ -144,11 +149,6 @@ pub fn Limiter.set_config(mut lim: Limiter, now_ns: u64, config: Config) {
     lim.rate_change_count = rc_count
     lim.prev_rate_change_ns = rc_prev
     lim.rate_change_ns = rc_ns
-    if new_p.rate.is_unlimited() {
-        lim.params = new_p
-        lim.reset()
-        return
-    }
     if old_p.rate.is_unlimited() {
         // Was full / unlimited -> starts full under new config.
         lim.params = new_p

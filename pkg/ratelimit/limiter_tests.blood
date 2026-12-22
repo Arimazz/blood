@@ -549,7 +549,8 @@ test "Limiter cancel after set_rate compares in common rate basis near u64.MAX" 
     assert d_lo == 125u64
     assert back.reserve(std.u64.MAX, 124) == .Denied { retry_after_ns: 125 }
 
-    // sat_reprice underflow (tail_wait_old < res_rem_wait) must not roll back last_event.
+    // Single-span projection aligns tail and remaining wait at the rate change, so the
+    // sole pending reservation rolls last_event back exactly.
     let u0: u64 = std.u64.MAX - 5u64
     let under: Limiter = Limiter.new(Config { rate: must_rate_every(1000), burst: 1 })
     let ua: Reservation = must_reserved(under.reserve(u0, 1000))
@@ -561,7 +562,19 @@ test "Limiter cancel after set_rate compares in common rate basis near u64.MAX" 
     assert under.state.last_event_hi == 1u64 && under.state.last_event_ns == 4u64
     under.cancel(std.u64.MAX, ub)
     assert under.state.debt_lo == 5u64
-    assert under.state.last_event_hi == 1u64 && under.state.last_event_ns == 4u64
+    assert under.state.last_event_hi == 0u64 && under.state.last_event_ns == std.u64.MAX
+
+    // Genuine sat_reprice underflow (floored def_new) must not roll back last_event.
+    let uf0: u64 = std.u64.MAX - 1u64
+    let uflow: Limiter = Limiter.new(Config { rate: must_rate_every(100), burst: 1 })
+    let ufa: Reservation = must_reserved(uflow.reserve(uf0, 100))
+    let ufb: Reservation = must_reserved(uflow.reserve(uf0, 100))
+    assert ufa.wait_ns == 0 && ufb.wait_ns == 100
+    uflow.set_rate(std.u64.MAX, must_rate_every(3))
+    assert uflow.state.last_event_hi == 1u64 && uflow.state.last_event_ns == 1u64
+    uflow.cancel(std.u64.MAX, ufb)
+    assert uflow.state.debt_lo == 2u64
+    assert uflow.state.last_event_hi == 1u64 && uflow.state.last_event_ns == 1u64
 
     // Exact u64.MAX tail: last_event_hi == 0 and last_event_ns == u64.MAX is still sat_reprice.
     let max_t: u64 = std.u64.MAX - 100u64
@@ -628,6 +641,30 @@ test "Limiter cancel after set_rate compares in common rate basis near u64.MAX" 
     assert inex_lim.reserve(std.u64.MAX, 1) == .Denied { retry_after_ns: 2 }
     assert inex_lim.state.last_event_hi == 1u64 && inex_lim.state.last_event_ns == 0u64
 
+    // Inexact upward conversion: ceil(2/3) yields 7 ns debt; floor would leave 6 ns.
+    let ic_t: u64 = std.u64.MAX - 1u64
+    let ic_lim: Limiter = Limiter.new(Config { rate: must_rate_every(2), burst: 1 })
+    let ic_a: Reservation = must_reserved(ic_lim.reserve(ic_t, 10_000))
+    let ic_b: Reservation = must_reserved(ic_lim.reserve(ic_t, 10_000))
+    let ic_c: Reservation = must_reserved(ic_lim.reserve(ic_t, 10_000))
+    assert ic_a.wait_ns == 0 && ic_b.wait_ns == 2 && ic_c.wait_ns == 4
+    ic_lim.set_rate(std.u64.MAX, must_rate_every(3))
+    assert ic_lim.state.last_event_hi == 1u64 && ic_lim.state.last_event_ns == 3u64
+    ic_lim.cancel(std.u64.MAX, ic_b)
+    assert ic_lim.state.debt_lo == 7u64
+    assert ic_lim.state.last_event_hi == 1u64 && ic_lim.state.last_event_ns == 3u64
+
+    // Exact ceil match with tail_inexact still blocks reprice_aligned rollback.
+    let ix_t: u64 = std.u64.MAX - 1u64
+    let ix_lim: Limiter = Limiter.new(Config { rate: must_rate_every(2), burst: 1 })
+    let ix_a: Reservation = must_reserved(ix_lim.reserve(ix_t, 10_000))
+    let ix_b: Reservation = must_reserved(ix_lim.reserve(ix_t, 10_000))
+    assert ix_a.wait_ns == 0 && ix_b.wait_ns == 2
+    ix_lim.set_rate(std.u64.MAX, must_rate_every(3))
+    assert ix_lim.state.last_event_hi == 1u64 && ix_lim.state.last_event_ns == 0u64
+    ix_lim.cancel(std.u64.MAX, ix_b)
+    assert ix_lim.state.last_event_hi == 1u64 && ix_lim.state.last_event_ns == 0u64
+
     // Elapsed time across a rate change blocks reprice_aligned rollback.
     let elap_t: u64 = std.u64.MAX - 1u64
     let elap_lim: Limiter = Limiter.new(Config { rate: must_rate_every(1), burst: 2 })
@@ -663,6 +700,52 @@ test "Limiter cancel after set_rate compares in common rate basis near u64.MAX" 
     rec_c_lim.cancel(rec_t, rc_b)
     assert rec_c_lim.reserve(rec_t, 599) == .Denied { retry_after_ns: 600 }
 
+    // Elapsed time after a slow-down at the exact u64.MAX boundary refunds exact slack.
+    let ex_t: u64 = std.u64.MAX - 100u64
+    let ex_lim: Limiter = Limiter.new(Config { rate: must_rate_every(100), burst: 1 })
+    let ex_a: Reservation = must_reserved(ex_lim.reserve(ex_t, 1000))
+    let ex_b: Reservation = must_reserved(ex_lim.reserve(ex_t, 1000))
+    assert ex_a.wait_ns == 0 && ex_b.wait_ns == 100
+    ex_lim.set_rate(ex_t, must_rate_every(200))
+    ex_lim.cancel(ex_t + 50u64, ex_b)
+    assert ex_lim.check(ex_t + 50u64) == .Denied { retry_after_ns: 150 }
+    assert ex_lim.state.last_event_hi == 0u64
+        && ex_lim.state.last_event_ns == ex_t + 50u64
+
+    // Same with a later reservation pending: cancel(B) preserves C.
+    let ex2_lim: Limiter = Limiter.new(Config { rate: must_rate_every(100), burst: 1 })
+    let ex2_a: Reservation = must_reserved(ex2_lim.reserve(ex_t, 1000))
+    let ex2_b: Reservation = must_reserved(ex2_lim.reserve(ex_t, 1000))
+    let ex2_c: Reservation = must_reserved(ex2_lim.reserve(ex_t, 1000))
+    assert ex2_a.wait_ns == 0 && ex2_b.wait_ns == 100 && ex2_c.wait_ns == 200
+    ex2_lim.set_rate(ex_t, must_rate_every(200))
+    ex2_lim.cancel(ex_t + 50u64, ex2_b)
+    assert ex2_lim.check(ex_t + 50u64) == .Denied { retry_after_ns: 550 }
+
+    // Chained cancels after a slow-down with elapsed time reach the exact same state.
+    let ex3_lim: Limiter = Limiter.new(Config { rate: must_rate_every(100), burst: 1 })
+    let ex3_a: Reservation = must_reserved(ex3_lim.reserve(ex_t, 1000))
+    let ex3_b: Reservation = must_reserved(ex3_lim.reserve(ex_t, 1000))
+    let ex3_c: Reservation = must_reserved(ex3_lim.reserve(ex_t, 1000))
+    assert ex3_a.wait_ns == 0 && ex3_b.wait_ns == 100 && ex3_c.wait_ns == 200
+    ex3_lim.set_rate(ex_t, must_rate_every(200))
+    ex3_lim.cancel(ex_t + 50u64, ex3_c)
+    ex3_lim.cancel(ex_t + 50u64, ex3_b)
+    assert ex3_lim.check(ex_t + 50u64) == .Denied { retry_after_ns: 150 }
+    assert ex3_lim.state.last_event_hi == 0u64
+        && ex3_lim.state.last_event_ns == ex_t + 50u64
+
+    // Single-conversion precision: 1/100 -> 1/300 avoids double rounding.
+    let ex4_lim: Limiter = Limiter.new(Config { rate: must_rate_every(100), burst: 1 })
+    let ex4_a: Reservation = must_reserved(ex4_lim.reserve(ex_t, 1000))
+    let ex4_b: Reservation = must_reserved(ex4_lim.reserve(ex_t, 1000))
+    assert ex4_a.wait_ns == 0 && ex4_b.wait_ns == 100
+    ex4_lim.set_rate(ex_t, must_rate_every(300))
+    ex4_lim.cancel(ex_t + 1u64, ex4_b)
+    assert ex4_lim.check(ex_t + 1u64) == .Denied { retry_after_ns: 299 }
+    assert ex4_lim.state.last_event_hi == 0u64
+        && ex4_lim.state.last_event_ns == ex_t + 1u64
+
     // Elapsed time before a rate change with 0 ns elapsed after it allows rollback (chained cancels).
     let pre_t: u64 = std.u64.MAX - 10u64
     let pre_lim: Limiter = Limiter.new(Config { rate: must_rate_every(100), burst: 1 })
@@ -690,6 +773,36 @@ test "Limiter cancel after set_rate compares in common rate basis near u64.MAX" 
     tri_lim.cancel(std.u64.MAX, tri_c)
     assert tri_lim.rate_change_count == 2u8
     assert tri_lim.state.last_event_hi == ev_hi && tri_lim.state.last_event_ns == ev_lo
+
+    // Reservation issued at prev_rate_change_ns cannot use single_span rollback.
+    let pv_t0: u64 = std.u64.MAX - 1u64
+    let pv_t1: u64 = std.u64.MAX
+    let pv_lim: Limiter = Limiter.new(Config { rate: must_rate_every(1), burst: 2 })
+    let pv_ra: Reservation = must_reserved(pv_lim.reserve_n(pv_t0, 2, 100))
+    let pv_rb: Reservation = must_reserved(pv_lim.reserve_n(pv_t0, 2, 100))
+    let pv_rc: Reservation = must_reserved(pv_lim.reserve_n(pv_t0, 1, 100))
+    assert pv_ra.wait_ns == 0 && pv_rb.wait_ns == 2 && pv_rc.wait_ns == 3
+    pv_lim.set_rate(pv_t0, must_rate_per_period(2, 1))
+    pv_lim.set_rate(pv_t1, must_rate_every(2))
+    assert pv_lim.rate_change_count == 2u8
+    assert pv_lim.state.last_event_hi == 1u64 && pv_lim.state.last_event_ns == 1u64
+    pv_lim.cancel(pv_t1, pv_rb)
+    assert pv_lim.state.last_event_hi == 1u64 && pv_lim.state.last_event_ns == 1u64
+
+    // Intermediate reservation (prev < issued < rate_change) still rolls back exactly.
+    let mid_t0: u64 = std.u64.MAX - 20u64
+    let mid_t1: u64 = std.u64.MAX
+    let mid_lim: Limiter = Limiter.new(Config { rate: must_rate_every(50), burst: 1 })
+    mid_lim.set_rate(mid_t0, must_rate_every(100))
+    let mid_a: Reservation = must_reserved(mid_lim.reserve(mid_t0 + 10u64, 1000))
+    let mid_b: Reservation = must_reserved(mid_lim.reserve(mid_t0 + 10u64, 1000))
+    assert mid_a.wait_ns == 0 && mid_b.wait_ns == 100
+    mid_lim.set_rate(mid_t1, must_rate_every(50))
+    assert mid_lim.rate_change_count == 2u8
+    assert mid_lim.prev_rate_change_ns == mid_t0
+    mid_lim.cancel(mid_t1, mid_b)
+    assert mid_lim.state.last_event_hi == 0u64
+        && mid_lim.state.last_event_ns == std.u64.MAX
 
     // reset() clears rate-change history and returns lim to its initial state for its config.
     tri_lim.reset()
@@ -791,4 +904,42 @@ test "Limiter cancel with saturated u64.MAX wait_ns preserves later reservation"
     lim.cancel(t0, r_b)
     assert lim.reserve(t1, 0) == .Denied { retry_after_ns: std.u64.MAX }
     assert lim.state.debt_hi == d_before_hi && lim.state.debt_lo == d_before_lo
+}
+
+test "Limiter reservation keeps exact 128-bit ceiling wait at t=0" {
+    // Sole pending reservation with over > u64.MAX refunds its full 2 * u64.MAX wait.
+    let sole: Limiter = Limiter.new(Config { rate: must_rate_every(std.u64.MAX), burst: 2 })
+    assert sole.allow_n(0, 2)
+    let sr: Reservation = must_reserved(sole.reserve_n(0, 2, std.u64.MAX))
+    assert sr.wait_ns == std.u64.MAX
+    sole.cancel(0, sr)
+    assert sole.allow(std.u64.MAX)
+
+    // Earlier reservation with identical u64.MAX wait_ns only refunds its own u64.MAX span,
+    // preserving the later reservation.
+    let two: Limiter = Limiter.new(Config { rate: must_rate_every(std.u64.MAX), burst: 2 })
+    assert two.allow(0)
+    let tr1: Reservation = must_reserved(two.reserve_n(0, 2, std.u64.MAX))
+    let tr2: Reservation = must_reserved(two.reserve_n(0, 1, std.u64.MAX))
+    assert tr1.wait_ns == std.u64.MAX && tr2.wait_ns == std.u64.MAX
+    two.cancel(0, tr1)
+    assert !two.allow(std.u64.MAX)
+
+    // Exact res == last_event == (0, u64.MAX) falls through to exact after_ev.
+    let bm: Limiter = Limiter.new(Config { rate: must_rate_every(std.u64.MAX), burst: 1 })
+    let bm_a: Reservation = must_reserved(bm.reserve(0, std.u64.MAX))
+    let bm_b: Reservation = must_reserved(bm.reserve(0, std.u64.MAX))
+    assert bm_a.wait_ns == 0 && bm_b.wait_ns == std.u64.MAX
+    bm.cancel(0, bm_b)
+    assert bm.state.debt_hi == 0u64 && bm.state.debt_lo == std.u64.MAX
+    assert bm.state.last_event_hi == 0u64 && bm.state.last_event_ns == 0u64
+
+    // res = (0, u64.MAX) with wait_ns == 0 is an exact boundary, not 128-bit saturation.
+    let zm: Limiter = Limiter.new(Config { rate: must_rate_every(100), burst: 1 })
+    let zm_a: Reservation = must_reserved(zm.reserve(std.u64.MAX, 100))
+    assert zm_a.wait_ns == 0 && zm_a.issued_at_ns == std.u64.MAX
+    zm.set_rate(std.u64.MAX, must_rate_every(200))
+    assert zm.state.last_event_hi == 0u64 && zm.state.last_event_ns == std.u64.MAX
+    zm.cancel(std.u64.MAX, zm_a)
+    assert zm.available_tokens(std.u64.MAX) == 1u64
 }
