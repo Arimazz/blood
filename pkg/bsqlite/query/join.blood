@@ -739,6 +739,10 @@ priv fn pass2_row_cmp_target(q: Query, e: ExprId) -> Option<(u8, u64)> {
     let cur: ExprId = e
     let steps: u32 = 0
     while steps < MAX_EXPR_DEPTH && cur.raw.to_u64() < q.exprs.len() {
+        if (q.exprs[cur.raw].hint & (EXPR_HINT_SCALAR_SUB | EXPR_HINT_LIFTED_IN)) != 0 ||
+            find_sub_by_target(q, cur) is .Some {
+            return .None
+        }
         match q.exprs[cur.raw].kind {
             .Alias(a) => { cur = a; steps += 1 }
             .Or(a, b) => {
