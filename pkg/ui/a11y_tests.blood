@@ -1463,3 +1463,98 @@ test "self-locking field edit leaves caret cleared and read_only toggle invalida
         assert app.f.read_only && w.needs_routes_step()
     }
 }
+
+@derive(Eq, Show, Copy)
+priv enum NameBtnMsg { Click }
+
+priv fn name_btn_field(move _c: ui.FieldChange) -> NameBtnMsg { NameBtnMsg.Click }
+
+priv struct NameBtnApp {
+    saving: bool = false
+    f: ui.TextField = ui.TextField { value: "abc" }
+}
+
+priv fn name_btn_draw(s: NameBtnApp, mut v: ui.View<NameBtnMsg>) {
+    v.col("root", ui.Box { w: .Fixed(240.0), h: .Fixed(200.0), gap: 4.0 }, |mut v| {
+        v.row("save_btn", ui.Box { w: .Fixed(200.0), h: .Fixed(30.0) }, |mut v| {
+            v.on_click(NameBtnMsg.Click)
+            v.text("a", if s.saving { "Saving" } else { "Save" }, ui.StyleId.none())
+            v.text("dot", "•", ui.StyleId.none())
+            v.decorative()
+            let hid_st = v.style(ui.Style { opacity: 0.0 })
+            v.col("hid", ui.Box { style: hid_st, w: .Fixed(60.0), h: .Fixed(20.0) }, |mut v| {
+                v.text("secret", "Secret", ui.StyleId.none())
+            })
+            v.text("b", "Now", ui.StyleId.none())
+        })
+        v.button("explicit_btn", "Submit", NameBtnMsg.Click)
+        v.row("val_btn", ui.Box { w: .Fixed(200.0), h: .Fixed(30.0) }, |mut v| {
+            v.on_click(NameBtnMsg.Click)
+            v.describe(0u8, "42")
+            v.text("vt", "Ignored", ui.StyleId.none())
+        })
+        v.stack("st", ui.Box { w: .Fixed(200.0), h: .Fixed(40.0) }, |mut v| {
+            v.row("labels", ui.Box { w: .Fixed(200.0), h: .Fixed(40.0) }, |mut v| {
+                v.col("c1", ui.Box { w: .Fixed(80.0), h: .Fixed(40.0) }, |mut v| {
+                    v.text("run_lbl", "Run", ui.StyleId.none())
+                })
+                v.spacer("gap", ui.Sizing.Fixed { pt: 20.0 }, ui.Sizing.Fixed { pt: 40.0 })
+                v.col("c2", ui.Box { w: .Fixed(100.0), h: .Fixed(40.0) }, |mut v| {
+                    v.text("other_lbl", "Other", ui.StyleId.none())
+                })
+            })
+            v.rect("hit", ui.Box { w: .Fixed(80.0), h: .Fixed(40.0) })
+            v.on_click(NameBtnMsg.Click)
+        })
+        v.stack("uf_st", ui.Box { w: .Fixed(200.0), h: .Fixed(40.0) }, |mut v| {
+            v.text("sib", "Sibling", ui.StyleId.none())
+            v.text_field("uf", "", s.f, ui.FieldSpec {}, name_btn_field)
+        })
+    })
+}
+
+priv fn name_btn_on(mut s: NameBtnApp, move msg: NameBtnMsg, move cmds: ui.Cmds<NameBtnMsg>) -> ui.Cmds<NameBtnMsg> {
+    match msg {
+        NameBtnMsg.Click => ()
+    }
+    let _ = s
+    cmds
+}
+
+test "unnamed clickable controls derive a11y labels from visible contained or stack-covered text" {
+    let w = ui.Scene.open<NameBtnMsg>(64u64, 240.0, 200.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let text = ui.OutlineText {}
+    let app = NameBtnApp {}
+    let _ = w.step_with(app, mut sh, text, name_btn_draw)
+    let save = ui.key("root").child("save_btn")
+    let explicit = ui.key("root").child("explicit_btn")
+    let val = ui.key("root").child("val_btn")
+    let hit = ui.key("root").child("st").child("hit")
+    let uf = ui.key("root").child("uf_st").child("uf")
+    assert w.a11y.speak(save) == "Save Now, button"
+    let ss = w.a11y.speak(save)
+    assert ss.contains("Save Now") && !ss.contains("Secret") && !ss.contains("?")
+    assert w.a11y.speak(explicit) == "Submit, button"
+    let .Some(vn) = w.a11y.node(val) else { assert false; return }
+    assert vn.label_len == 0u32
+    let vs = w.a11y.speak(val)
+    assert !vs.contains("Ignored") && vs.contains("42")
+    assert w.a11y.speak(hit) == "Run, button"
+    let .Some(un) = w.a11y.node(uf) else { assert false; return }
+    assert un.label_len == 0u32
+    assert !w.a11y.speak(uf).contains("Sibling")
+    app.saving = true
+    w.invalidate()
+    let _ = w.step_with(app, mut sh, text, name_btn_draw)
+    assert w.a11y.speak(save) == "Saving Now, button"
+    let changed = false
+    for node in w.a11y.update.nodes {
+        if node.id == save {
+            changed = true
+            assert node.label_len == 10u32
+        }
+    }
+    assert changed
+}

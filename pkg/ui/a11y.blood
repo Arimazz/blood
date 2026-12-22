@@ -699,6 +699,98 @@ fn offscreen_row(decl: Decl, shown: ui.engine.Shown, curr: SemTree, old: Sem) ->
     } else { false }
 }
 
+/// A name for clickable node `i`, which has none of its own: the text inside it, as browsers name a
+/// button. When it holds no text, as when an app lays a click target over a label, the text it
+/// covers in the same stack.
+priv fn name_from_contents(decl: ui.engine.Decl, shown: ui.engine.Shown, i: u64, mut t: ui.engine.SemTree) -> (u32, u32) {
+    let own = text_under(decl, shown, i, i + 1u64, decl.end[i].to_u64(), mut t)
+    if own.1 != 0u32 || decl.parent[i] == ui.NO_NODE { return own }
+    let p = decl.parent[i].to_u64()
+    if !(decl.kind[p] is ui.engine.Kind.Stack) { return own }
+    text_under(decl, shown, i, p + 1u64, decl.end[p].to_u64(), mut t)
+}
+
+/// Joins the visible, non-decorative text of nodes `from..to` that lies within node `i`.
+priv fn text_under(decl: ui.engine.Decl, shown: ui.engine.Shown, i: u64, from: u64, to: u64, mut t: ui.engine.SemTree) -> (u32, u32) {
+    let n_nodes = std.num.min(shown.presented.len(), std.num.min(shown.alpha.len(), decl.len()))
+    if i >= n_nodes || from >= n_nodes { return (0u32, 0u32) }
+    let r = shown.presented[i]
+    if !std.f32.is_finite(r.x) || !std.f32.is_finite(r.y)
+        || !std.f32.is_finite(r.w) || !std.f32.is_finite(r.h)
+        || !(r.w > 0.0 && r.h > 0.0) {
+        return (0u32, 0u32)
+    }
+    let start_u64 = t.bytes.len()
+    if start_u64 > 4294967295u64 { return (0u32, 0u32) }
+    let start = start_u64.to_u32()
+    let limit = std.num.min(to, n_nodes)
+    let mq: u64 = 0u64
+    let n_marks = decl.marks.len()
+    if n_marks > 0u64 {
+        let lo: u64 = 0u64
+        let hi: u64 = n_marks
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2u64
+            if decl.marks[mid].node.to_u64() < from { lo = mid + 1u64 } else { hi = mid }
+        }
+        mq = lo
+    }
+    let deco_until: u64 = 0u64
+    let hidden_until: u64 = 0u64
+    let k = from
+    while k < limit {
+        while mq < n_marks && decl.marks[mq].node.to_u64() == k {
+            if decl.marks[mq].decorative {
+                let end = decl.end[k].to_u64()
+                if end > deco_until { deco_until = end }
+            }
+            mq += 1u64
+        }
+        if k < hidden_until {
+            k += 1u64
+            continue
+        }
+        if !std.f32.is_finite(shown.alpha[k]) || !(shown.alpha[k] > 0.0) {
+            let end = decl.end[k].to_u64()
+            if end > hidden_until { hidden_until = end }
+            k += 1u64
+            continue
+        }
+        if k < deco_until || k == i || decl.text_len[k] == 0u32 || !(decl.kind[k] is ui.engine.Kind.Text) {
+            k += 1u64
+            continue
+        }
+        let q = shown.presented[k]
+        if !std.f32.is_finite(q.x) || !std.f32.is_finite(q.y)
+            || !std.f32.is_finite(q.w) || !std.f32.is_finite(q.h)
+            || !(q.w > 0.0 && q.h > 0.0) {
+            k += 1u64
+            continue
+        }
+        if !(q.x >= r.x - 1.0 && q.y >= r.y - 1.0 && q.right() <= r.right() + 1.0 && q.bottom() <= r.bottom() + 1.0) {
+            k += 1u64
+            continue
+        }
+        let before = t.bytes.len()
+        if before > start_u64 {
+            if before >= 4294967295u64 { break }
+            t.bytes.push(32u8)
+        }
+        let (_, copied) = put_text(mut t, decl.bytes, decl.text_at[k], decl.text_len[k])
+        if copied == 0u32 && t.bytes.len() > before {
+            t.bytes.truncate(before)
+        }
+        k += 1u64
+    }
+    let len_u64 = t.bytes.len() - start_u64
+    if len_u64 == 0u64 || len_u64 > 4294967295u64 {
+        t.bytes.truncate(start_u64)
+        (0u32, 0u32)
+    } else {
+        (start, len_u64.to_u32())
+    }
+}
+
 /// Pass 2: this frame's nodes in declaration order, then the VoiceOver row when it is no longer
 /// declared: it stays as it was last committed, so scrolling never pulls the cursor away.
 /// Returns the same FNV-1a visibility signature as `visibility_signature`.
@@ -813,7 +905,9 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
             }
             let raw_llen = if k is ui.engine.Kind.Text || k is ui.engine.Kind.Button { decl.text_len[i] } else { 0u32 }
             let (label_at, label_len) = field_label ?? (decl.text_at[i], raw_llen)
-            let (lat, llen) = if label_len == 0u32 { (0u32, 0u32) } else { put_text(mut a.curr, decl.bytes, label_at, label_len) }
+            let (lat, llen) = if label_len != 0u32 { put_text(mut a.curr, decl.bytes, label_at, label_len) }
+                else if clickable && vlen == 0u32 && field_label is .None && !is_dialog { name_from_contents(decl, shown, i, mut a.curr) }
+                else { (0u32, 0u32) }
             let (vstart, vcopied) = if vlen == 0u32 { (0u32, 0u32) } else { put_text(mut a.curr, decl.bytes, vat, vlen) }
             let pos: u64 = if seat is ui.engine.Seat.Row { pos, of: _ } { pos } else { 0 }
             let of: u64 = if seat is ui.engine.Seat.Row { pos: _, of } { of } else { 0 }
@@ -826,7 +920,7 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
                 role: if field_label is .Some(_) { ui.engine.Role.TextField } else if is_switch { ui.engine.Role.Switch } else if is_dialog { ui.engine.Role.Dialog } else { value }
                 label_at: lat
                 label_len: llen
-                label: if llen == 0u32 { std.hash.FNV_BASIS } else { text_hash(decl.bytes, label_at, llen) }
+                label: text_hash(a.curr.bytes, lat, llen)
                 value_at: vstart
                 value_len: vcopied
                 value: if vcopied == 0u32 { std.hash.FNV_BASIS } else { text_hash(decl.bytes, vat, vcopied) }

@@ -391,6 +391,21 @@ test "emit_surface skips zero-area and NaN bounds so squircles emit no hairline 
     assert fb.quads.len() == 0u64 && fb.glass_layers == 0u8 && bands.ov.band == 0u32 && bands.ov.count == 1u32
 }
 
+test "LayerBand.place merges conservatively past 4 boxes and preserves draw order" {
+    let bands = DrawBands {}
+    assert LayerBand.place(mut bands.base, RANK_GLYPH, 0.0, 0.0, 10.0, 10.0) == 0u32
+    assert LayerBand.place(mut bands.base, RANK_GLYPH, 100.0, 0.0, 110.0, 10.0) == 0u32
+    assert LayerBand.place(mut bands.base, RANK_GLYPH, 200.0, 0.0, 210.0, 10.0) == 0u32
+    assert LayerBand.place(mut bands.base, RANK_GLYPH, 300.0, 0.0, 310.0, 10.0) == 0u32
+    assert bands.base.count == 4u32
+    assert LayerBand.place(mut bands.base, RANK_GLYPH, 12.0, 0.0, 22.0, 10.0) == 0u32
+    assert bands.base.count == 4u32
+    assert LayerBand.place(mut bands.base, RANK_QUAD, 50.0, 50.0, 60.0, 60.0) == 0u32
+    assert bands.base.count == 4u32
+    assert LayerBand.place(mut bands.base, RANK_QUAD, 10.5, 2.0, 11.5, 8.0) == 1u32
+    assert bands.base.count == 0u32
+}
+
 @derive(Copy)
 priv struct PolarityTieApp {}
 

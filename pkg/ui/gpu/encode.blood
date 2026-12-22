@@ -478,7 +478,8 @@ fn quad_reach(st: ui.Style, focus: bool) -> f32 {
     pad + ui.nonneg_f32(st.border_w)
 }
 
-priv const BAND_BOX_CAP: u64 = 16u64
+/// 4 inline conservative overlap boxes per band keep per-primitive checks small while union-merge preserves draw order.
+priv const BAND_BOX_CAP: u64 = 4u64
 const RANK_QUAD: u8 = 0u8
 const RANK_TRI: u8 = 1u8
 const RANK_IMAGE: u8 = 2u8
@@ -503,7 +504,7 @@ struct BandBox {
 struct LayerBand {
     band: u32 = 0u32
     count: u32 = 0u32
-    boxes: [BandBox; 16] = [BandBox {}; 16]
+    boxes: [BandBox; 4] = [BandBox {}; 4]
 }
 
 /// Tracks independent `base` and `ov` draw bands plus node-ordered sidecar cursors during `encode_gpu`.
