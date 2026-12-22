@@ -1214,7 +1214,7 @@ priv fn cache_put_hashed<K: Eq + Hash, V>(
                 existing
             }
             let cur_w: u64 = c.weights.get(cur.to_u64())
-            if c.total_weight - cur_w > std.u64.MAX - w {
+            if c.total_weight - cur_w > c.config.max_weight - w {
                 let limit: u64 = (c.config.max_weight - w) + cur_w
                 let (_, reloc): (bool, u32) = cache_evict_to_weight_limit<K, V>(mut c, limit, cur, false, mixed32.to_u64())
                 reloc
@@ -1311,7 +1311,7 @@ priv fn cache_put_hashed<K: Eq + Hash, V>(
         if cache_has_any_expiry<K, V>(c) {
             let _ = c.purge_expired(now_ns)
         }
-        if c.total_weight > std.u64.MAX - w {
+        if c.total_weight > c.config.max_weight - w {
             if c.config.policy is Policy.TinyLfu {
                 if c.config.max_entries == 0u64 {
                     sketch_maybe_grow(mut c.sketch, c.slots.len())
