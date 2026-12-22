@@ -1223,6 +1223,10 @@ priv fn unwrap_order_aliases(q: Query, oe: ExprId) -> (ExprId, u32, bool) {
     let coll_count: u32 = 0
     let all_bin: bool = true
     while cur.raw.to_u64() < q.exprs.len() {
+        if (q.exprs[cur.raw].hint & (EXPR_HINT_SCALAR_SUB | EXPR_HINT_LIFTED_IN)) != 0 ||
+            find_sub_by_target(q, cur) is .Some {
+            return (cur, 2, false)
+        }
         if q.exprs[cur.raw].collate is .Some(c) {
             coll_count += if !(q.exprs[cur.raw].kind is .Alias) && expr_has_dup_coll(q, cur.raw) { 2 } else { 1 }
             if c != .Binary { all_bin = false }

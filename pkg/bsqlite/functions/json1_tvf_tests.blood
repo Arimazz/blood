@@ -966,7 +966,7 @@ test "json_each/json_tree: EXISTS projection stripping and correlated CTE cachin
         assert (try db.query("SELECT key FROM json_each('{a.b:1}')")) is .Err(.Sql { .. })
         jtvf_one(mut db, "case_31_u1", "SELECT key, fullkey FROM json_each('{\\u0031a:1}')", "1a|$.\"\\u0031a\"")
         jtvf_one(mut db, "case_32_u2", "SELECT key, fullkey FROM json_each('{a\\u002db:1}')", "a-b|$.\"a\\u002db\"")
-        jtvf_one(mut db, "nb4_nul", "SELECT key, value, json, length(json) FROM json_each('[1]' || char(0) || 'bad')", "0|1|[1]|3")
+        jtvf_one(mut db, "case_nb_1_nul", "SELECT key, value, json, length(json) FROM json_each('[1]' || char(0) || 'bad')", "0|1|[1]|3")
 
         // step-by-step TVF root path resolution matching SQLite 3.55.0.
         jtvf_empty(mut db, "SELECT key FROM json_tree('{\"x\":1}', '$[\"x\"]')")
@@ -985,7 +985,7 @@ test "json_each/json_tree: EXISTS projection stripping and correlated CTE cachin
 
         // .FnPlain strips sibling TVF subtype across a scalar-subquery boundary.
         jtvf_exec_ok(mut db, "mk_tj", "CREATE TABLE tj(k INT, j TEXT); INSERT INTO tj VALUES (1, '[[1]]')")
-        jtvf_one(mut db, "nb6_fp", "SELECT json_array((SELECT coalesce(CASE WHEN (random() & 1) >= 0 THEN NULL ELSE json('[1]') END, (SELECT x.value FROM json_each(tj.j) x)) FROM tj WHERE k = 1))", "[\"[1]\"]")
+        jtvf_one(mut db, "case_nb_2_fp", "SELECT json_array((SELECT coalesce(CASE WHEN (random() & 1) >= 0 THEN NULL ELSE json('[1]') END, (SELECT x.value FROM json_each(tj.j) x)) FROM tj WHERE k = 1))", "[\"[1]\"]")
     }
 }
 
@@ -1227,7 +1227,7 @@ test "json_each/json_tree: nested alias depth and boolean short-circuit scheduli
 
         // multi-source TVF subquery referencing outer true column routes to per_row.
         jtvf_exec_ok(mut db, "mk_dtf8", "CREATE TABLE doctf8(\"true\" TEXT); INSERT INTO doctf8 VALUES ('[42]')")
-        jtvf_one(mut db, "nb2_multi", "SELECT (SELECT a.value FROM (SELECT 1), json_each(true) a) FROM doctf8", "42")
+        jtvf_one(mut db, "case_nb_3_multi", "SELECT (SELECT a.value FROM (SELECT 1), json_each(true) a) FROM doctf8", "42")
     }
 }
 
@@ -1284,11 +1284,11 @@ test "json_each/json_tree: diamond CTE isolation, rowid shadowing, and coalesce 
         jtvf_one(mut db, "case_91_or1", "SELECT ((SELECT value FROM json_each(t.j)) OR 1) OR abs(t.k) FROM (SELECT 'bad' j, -9223372036854775808 k) t", "1")
         jtvf_one(mut db, "case_92_coal0", "SELECT coalesce((SELECT value FROM json_each(t.j)), abs(t.k)) AND t.f FROM (SELECT -9223372036854775808 k, '[1]' j, 0 f) t", "0")
         jtvf_one(mut db, "case_93_coal1", "SELECT coalesce((SELECT value FROM json_each(t.j)), abs(t.k)) OR t.f FROM (SELECT -9223372036854775808 k, '[1]' j, 1 f) t", "1")
-        jtvf_one(mut db, "nb4_abs0", "SELECT (SELECT value FROM json_each(t.j)) AND (abs(t.k) AND 0) FROM (SELECT -9223372036854775808 k, 'bad' j) t", "0")
-        jtvf_one(mut db, "nb4_rsub0", "SELECT (SELECT value FROM json_each(t.j)) AND (((1, (SELECT abs(-9223372036854775808))) = (1, 1)) AND 0) FROM (SELECT 'bad' j) t", "0")
-        jtvf_one(mut db, "nb4_abs_0s", "SELECT abs(t.k) AND (0 AND (SELECT value FROM json_each(t.j))) FROM (SELECT -9223372036854775808 k, 'bad' j) t", "0")
-        jtvf_one(mut db, "nb4_abs_s0", "SELECT abs(t.k) AND ((SELECT value FROM json_each(t.j)) AND 0) FROM (SELECT -9223372036854775808 k, 'bad' j) t", "0")
-        jtvf_one(mut db, "nb4_lhs_a0s", "SELECT (abs(t.k) AND 0) AND (SELECT value FROM json_each(t.j)) FROM (SELECT -9223372036854775808 k, 'bad' j) t", "0")
+        jtvf_one(mut db, "case_nb_4_abs0", "SELECT (SELECT value FROM json_each(t.j)) AND (abs(t.k) AND 0) FROM (SELECT -9223372036854775808 k, 'bad' j) t", "0")
+        jtvf_one(mut db, "case_nb_5_rsub0", "SELECT (SELECT value FROM json_each(t.j)) AND (((1, (SELECT abs(-9223372036854775808))) = (1, 1)) AND 0) FROM (SELECT 'bad' j) t", "0")
+        jtvf_one(mut db, "case_nb_6_abs_0s", "SELECT abs(t.k) AND (0 AND (SELECT value FROM json_each(t.j))) FROM (SELECT -9223372036854775808 k, 'bad' j) t", "0")
+        jtvf_one(mut db, "case_nb_7_abs_s0", "SELECT abs(t.k) AND ((SELECT value FROM json_each(t.j)) AND 0) FROM (SELECT -9223372036854775808 k, 'bad' j) t", "0")
+        jtvf_one(mut db, "case_nb_8_lhs_a0s", "SELECT (abs(t.k) AND 0) AND (SELECT value FROM json_each(t.j)) FROM (SELECT -9223372036854775808 k, 'bad' j) t", "0")
         assert (try db.query_params("SELECT (SELECT value FROM json_each(t.j)) AND (? AND (SELECT 1)) FROM (SELECT 'bad' j) t", [.Int(0)])) is .Err(.Sql { .. })
         assert (try db.query_params("SELECT (SELECT value FROM json_each(t.j)) OR (? OR (SELECT 0)) FROM (SELECT 'bad' j) t", [.Int(1)])) is .Err(.Sql { .. })
         let rs_bp = db.query_params("SELECT (SELECT value FROM json_each(t.j)) AND ? FROM (SELECT 'bad' j) t", [.Int(0)])?
@@ -1301,8 +1301,8 @@ test "json_each/json_tree: diamond CTE isolation, rowid shadowing, and coalesce 
         jtvf_one(mut db, "case_96_u1", "SELECT EXISTS(SELECT (SELECT abs(-9223372036854775808)) AS k FROM ua9 JOIN ub9 USING (x) WHERE (SELECT x AS k))", "1")
         jtvf_one(mut db, "case_97_u2", "SELECT (SELECT value FROM json_each(ua9.j)) AS k FROM ua9 JOIN ub9 USING (x) WHERE (SELECT x AS k)", "7")
         jtvf_one(mut db, "case_98_utvf", "SELECT EXISTS(SELECT (SELECT abs(-9223372036854775808)) AS k FROM json_each('[1]') a JOIN json_each('[1]') b USING (value) WHERE (SELECT value AS k))", "1")
-        jtvf_one(mut db, "nb2_sib", "SELECT EXISTS(SELECT (SELECT abs(-9223372036854775808)) AS k, 1 AS m WHERE (SELECT m AS k))", "1")
-        jtvf_one(mut db, "nb2_srid", "SELECT EXISTS(SELECT (SELECT abs(-9223372036854775808)) AS k, 0 AS rowid FROM json_each('[1]') WHERE (SELECT rowid AS k))", "0")
+        jtvf_one(mut db, "case_nb_9_sib", "SELECT EXISTS(SELECT (SELECT abs(-9223372036854775808)) AS k, 1 AS m WHERE (SELECT m AS k))", "1")
+        jtvf_one(mut db, "case_nb_10_srid", "SELECT EXISTS(SELECT (SELECT abs(-9223372036854775808)) AS k, 0 AS rowid FROM json_each('[1]') WHERE (SELECT rowid AS k))", "0")
 
         // killed LEFT JOIN prefix returns without NULL-padding (while empty-arg TVF still NULL-pads).
         jtvf_empty(mut db, "SELECT * FROM (SELECT 1 x) a LEFT JOIN json_each('bad') b ON 1 JOIN (SELECT -9223372036854775808 y) c ON abs(c.y) = 1 WHERE a.x = 2")
@@ -1392,17 +1392,17 @@ test "json_each/json_tree: syntactic zero folding, absorbed constants, and ORDER
         jtvf_one(mut db, "case_110_or0", "SELECT (SELECT value FROM json_each(t.j)) AND ((abs(t.k) AND 0) OR 0) FROM (SELECT 'bad' j, -9223372036854775808 k) t", "0")
         jtvf_one(mut db, "case_111_coal", "SELECT (SELECT value FROM json_each(t.j)) AND coalesce(abs(t.k) AND 0, 1) FROM (SELECT 'bad' j, -9223372036854775808 k) t", "0")
         jtvf_one(mut db, "case_112_coll_coal", "SELECT (SELECT value FROM json_each(t.j)) AND coalesce((abs(t.k) AND 0) COLLATE NOCASE, 1) FROM (SELECT 'bad' j, -9223372036854775808 k) t", "0")
-        jtvf_one(mut db, "nb1_eq", "SELECT (SELECT value FROM json_each(t.j)) AND ((abs(t.k) AND 0) = 1) FROM (SELECT 'bad' j, -9223372036854775808 k) t", "0")
-        jtvf_one(mut db, "nb1_not_abs", "SELECT (SELECT value FROM json_each(t.j)) AND NOT (abs(t.k) OR 1) FROM (SELECT 'bad' j, -9223372036854775808 k) t", "0")
-        jtvf_one(mut db, "nb1_not_0and", "SELECT (SELECT value FROM json_each(t.j)) OR NOT (0 AND (SELECT 1)) FROM (SELECT 'bad' j) t", "1")
-        jtvf_one(mut db, "nb1_rsub_eq", "SELECT (SELECT value FROM json_each(t.j)) AND (((1, (SELECT abs(-9223372036854775808))) = (1, 1) AND 0) = 1) FROM (SELECT 'bad' j) t", "0")
+        jtvf_one(mut db, "case_nb_11_eq", "SELECT (SELECT value FROM json_each(t.j)) AND ((abs(t.k) AND 0) = 1) FROM (SELECT 'bad' j, -9223372036854775808 k) t", "0")
+        jtvf_one(mut db, "case_nb_12_not_abs", "SELECT (SELECT value FROM json_each(t.j)) AND NOT (abs(t.k) OR 1) FROM (SELECT 'bad' j, -9223372036854775808 k) t", "0")
+        jtvf_one(mut db, "case_nb_13_not_0and", "SELECT (SELECT value FROM json_each(t.j)) OR NOT (0 AND (SELECT 1)) FROM (SELECT 'bad' j) t", "1")
+        jtvf_one(mut db, "case_nb_14_rsub_eq", "SELECT (SELECT value FROM json_each(t.j)) AND (((1, (SELECT abs(-9223372036854775808))) = (1, 1) AND 0) = 1) FROM (SELECT 'bad' j) t", "0")
         assert (try db.query("SELECT (SELECT value FROM json_each(t.j)) AND NOT ((SELECT 1) OR 1) FROM (SELECT 'bad' j) t")) is .Err(.Sql { .. })
         assert (try db.query("SELECT (SELECT value FROM json_each(t.j)) AND NOT (1 OR (SELECT 1)) FROM (SELECT 'bad' j) t")) is .Err(.Sql { .. })
         assert (try db.query("SELECT (SELECT value FROM json_each(t.j)) AND (((SELECT 1) OR 1) = 0) FROM (SELECT 'bad' j) t")) is .Err(.Sql { .. })
         assert (try db.query("SELECT (SELECT value FROM json_each(t.j)) OR (((SELECT 1) OR 1) = 1) FROM (SELECT 'bad' j) t")) is .Err(.Sql { .. })
-        jtvf_one(mut db, "nb2_0or0", "SELECT (SELECT value FROM json_each(t.j)) AND ((0 OR 0) AND (SELECT 1)) FROM (SELECT 'bad' j) t", "0")
-        jtvf_one(mut db, "nb2_1and1", "SELECT (SELECT value FROM json_each(t.j)) OR ((1 AND 1) OR (SELECT 0)) FROM (SELECT 'bad' j) t", "1")
-        jtvf_one(mut db, "nb2_0or0_lhs", "SELECT ((0 OR 0) AND (SELECT value FROM json_each(t.j))) AND abs(t.k) FROM (SELECT 'bad' j, -9223372036854775808 k) t", "0")
+        jtvf_one(mut db, "case_nb_15_0or0", "SELECT (SELECT value FROM json_each(t.j)) AND ((0 OR 0) AND (SELECT 1)) FROM (SELECT 'bad' j) t", "0")
+        jtvf_one(mut db, "case_nb_16_1and1", "SELECT (SELECT value FROM json_each(t.j)) OR ((1 AND 1) OR (SELECT 0)) FROM (SELECT 'bad' j) t", "1")
+        jtvf_one(mut db, "case_nb_17_0or0_lhs", "SELECT ((0 OR 0) AND (SELECT value FROM json_each(t.j))) AND abs(t.k) FROM (SELECT 'bad' j, -9223372036854775808 k) t", "0")
 
         // only top-level = / IS RowListCmp stays in Pass 2; inequalities & wrapped =/IS run in Pass 1.
         jtvf_exec_ok(mut db, "mk_tb10", "CREATE TABLE tb10(x INT, y INT); INSERT INTO tb10 VALUES (-9223372036854775808, 1)")
@@ -1438,23 +1438,23 @@ test "json_each/json_tree: syntactic zero folding, absorbed constants, and ORDER
         jtvf_empty(mut db, "SELECT * FROM json_each('bad') WHERE (value, '1') = (1, 1)")
 
         // earlier duplicate projection alias shadows later projection.
-        jtvf_one(mut db, "nb3_dup1", "SELECT EXISTS(SELECT 1 AS k, (SELECT abs(-9223372036854775808)) AS k WHERE (SELECT k))", "1")
-        jtvf_one(mut db, "nb3_dup2", "SELECT EXISTS(SELECT 1 AS k, (SELECT abs(-9223372036854775808)) AS k WHERE k = 1)", "1")
+        jtvf_one(mut db, "case_nb_18_dup1", "SELECT EXISTS(SELECT 1 AS k, (SELECT abs(-9223372036854775808)) AS k WHERE (SELECT k))", "1")
+        jtvf_one(mut db, "case_nb_19_dup2", "SELECT EXISTS(SELECT 1 AS k, (SELECT abs(-9223372036854775808)) AS k WHERE k = 1)", "1")
 
         // decorrelation with extra unqualified outer TVF arg falls back to per-row projection.
         jtvf_exec_ok(mut db, "mk_doc10", "CREATE TABLE doc10(j TEXT, kind TEXT); INSERT INTO doc10 VALUES ('[42]', 'integer'), ('[\"a\"]', 'text')")
-        let r_ab1 = jtvf_prep_rows(mut db, "SELECT (SELECT x.value FROM json_each(j) x WHERE x.type = d.kind) FROM doc10 d")?
-        assert r_ab1.len() == 2 && r_ab1[0] == "42" && r_ab1[1] == "a"
-        let r_ab1c = jtvf_prep_rows(mut db, "SELECT (SELECT count(*) FROM json_each(j) x WHERE x.type = d.kind) FROM doc10 d")?
-        assert r_ab1c.len() == 2 && r_ab1c[0] == "1" && r_ab1c[1] == "1"
+        let r_tvf_flt = jtvf_prep_rows(mut db, "SELECT (SELECT x.value FROM json_each(j) x WHERE x.type = d.kind) FROM doc10 d")?
+        assert r_tvf_flt.len() == 2 && r_tvf_flt[0] == "42" && r_tvf_flt[1] == "a"
+        let r_tvf_cnt = jtvf_prep_rows(mut db, "SELECT (SELECT count(*) FROM json_each(j) x WHERE x.type = d.kind) FROM doc10 d")?
+        assert r_tvf_cnt.len() == 2 && r_tvf_cnt[0] == "1" && r_tvf_cnt[1] == "1"
 
         // per-row validation caches enclosing .Pending CTE diamonds via temp_desc (no 132-stmt blowup).
         jtvf_one(mut db, "case_114_val", "WITH a AS (SELECT 1), b AS MATERIALIZED (SELECT 1 FROM a,a,a,a,a,a,a,a,a,a,a) SELECT (SELECT v.value FROM b,b,b,b,b,b,b,b,b,b,b,json_each(d.j) v) FROM (SELECT '[7]' j) d", "7")
 
         // previously materialized .Ready CTE does not trigger false outer truth-column dependency.
         jtvf_exec_ok(mut db, "mk_tf10", "CREATE TABLE tf10(\"true\" INT); INSERT INTO tf10 VALUES (8)")
-        let r_ab3 = jtvf_prep_rows(mut db, "WITH c(x) AS (SELECT 1) SELECT count(*), (SELECT value FROM c, json_each('[6]')), (SELECT value FROM c, json_each('[7]')) FROM tf10")?
-        assert r_ab3.len() == 1 && r_ab3[0] == "1|6|7"
+        let r_cte_cnt = jtvf_prep_rows(mut db, "WITH c(x) AS (SELECT 1) SELECT count(*), (SELECT value FROM c, json_each('[6]')), (SELECT value FROM c, json_each('[7]')) FROM tf10")?
+        assert r_cte_cnt.len() == 1 && r_cte_cnt[0] == "1|6|7"
 
         // trailing ORDER BY terms after ascending TVF rowid.
         jtvf_one(mut db, "case_115_key", "SELECT json_array((SELECT value FROM json_each('[[1],[2]]') ORDER BY rowid, key))", "[[1]]")
@@ -1718,5 +1718,37 @@ test "json_each/json_tree: deep row comparisons, COLLATE provenance, and CTE res
         jtvf_one(mut db, "in_pr_prfn", "SELECT (SELECT value FROM json_each(t.j)) OR NOT (0 AND ((SELECT abs(value) FROM json_each(t.a)) IN (SELECT value FROM json_each(t.a)))) FROM (SELECT 'bad' j, '[0]' a) t", "1")
         jtvf_one(mut db, "ord_in_fn", "SELECT json_array((SELECT value FROM json_each('[[1],[2]]') ORDER BY rowid, 0 AND (abs(1) IN (SELECT 1))))", "[\"[1]\"]")
         jtvf_one(mut db, "ord_in_lit", "SELECT json_array((SELECT value FROM json_each('[[1],[2]]') ORDER BY rowid, 0 AND (1 IN (SELECT 1))))", "[[1]]")
+
+        // Lifted scalar-subquery Alias wrappers are never peeled or collapsed as ORDER BY aliases.
+        jtvf_one(mut db, "ord_lsub_bb", "SELECT json_array((SELECT value FROM json_each('[[1],[2]]') x ORDER BY rowid, (SELECT x.value) COLLATE BINARY COLLATE BINARY))", "[\"[1]\"]")
+        jtvf_one(mut db, "ord_lsub_nb", "SELECT json_array((SELECT value FROM json_each('[[1],[2]]') x ORDER BY rowid, (SELECT x.key) COLLATE NOCASE COLLATE BINARY))", "[\"[1]\"]")
+        jtvf_one(mut db, "ord_lsub_rid", "SELECT json_array((SELECT value FROM json_each('[[1],[2]]') x ORDER BY (SELECT x.rowid) COLLATE BINARY COLLATE BINARY))", "[\"[1]\"]")
+        jtvf_one(mut db, "ord_lsub_pln", "SELECT json_array((SELECT value FROM json_each('[[1],[2]]') x ORDER BY rowid, (SELECT x.value)))", "[\"[1]\"]")
+        jtvf_one(mut db, "ord_lsub_v", "SELECT json_array((SELECT (SELECT x.value) AS v FROM json_each('[[1],[2]]') x ORDER BY rowid, v))", "[\"[1]\"]")
+        jtvf_one(mut db, "ord_lsub_1c", "SELECT json_array((SELECT value FROM json_each('[[1],[2]]') x ORDER BY (SELECT 1) COLLATE BINARY, rowid))", "[\"[1]\"]")
+        jtvf_one(mut db, "ord_lsub_a0", "SELECT json_array((SELECT value FROM json_each('[[1],[2]]') x ORDER BY rowid, 0 AND (SELECT x.value)))", "[[1]]")
+
+        // Non-empty RowListIn RHS tuples do not contribute EP_HasFunc; LHS tuples and scalar IN RHS still do.
+        jtvf_one(mut db, "rli_rhs_fn", "SELECT (SELECT value FROM json_each(t.j)) OR NOT (0 AND (1, 2) IN ((1, abs(1)))) FROM (SELECT 'bad' j) t", "1")
+        jtvf_one(mut db, "rli_rhs_fn2", "SELECT (SELECT value FROM json_each(t.j)) OR NOT (0 AND (1, 2) IN ((1, 2), (3, abs(1)))) FROM (SELECT 'bad' j) t", "1")
+        jtvf_one(mut db, "rli_rhs_nin", "SELECT (SELECT value FROM json_each(t.j)) OR NOT (0 AND (1, 2) NOT IN ((1, abs(1)))) FROM (SELECT 'bad' j) t", "1")
+        jtvf_one(mut db, "rli_rhs_sub", "SELECT (SELECT value FROM json_each(t.j)) OR NOT (0 AND (1, 2) IN ((1, abs(1) + (SELECT 1)))) FROM (SELECT 'bad' j) t", "1")
+        assert (try db.query("SELECT (SELECT value FROM json_each(t.j)) OR NOT (0 AND (1, abs(1)) IN ((1, 2))) FROM (SELECT 'bad' j) t")) is .Err(.Sql)
+        jtvf_one(mut db, "rli_ord_rhs", "SELECT json_array((SELECT value FROM json_each('[[1],[2]]') ORDER BY rowid, 0 AND (1, 2) IN ((1, abs(1)))))", "[[1]]")
+        jtvf_one(mut db, "rli_ord_key", "SELECT json_array((SELECT value FROM json_each('[[1],[2]]') ORDER BY rowid, 0 AND (1, 2) IN ((1, abs(key)))))", "[[1]]")
+        jtvf_one(mut db, "rli_ord_lhs", "SELECT json_array((SELECT value FROM json_each('[[1],[2]]') ORDER BY rowid, 0 AND (1, abs(1)) IN ((1, 2))))", "[\"[1]\"]")
+        assert (try db.query("SELECT (SELECT value FROM json_each(t.j)) OR NOT ((0 AND 1 IN (abs(1))) AND (SELECT 1)) FROM (SELECT 'bad' j) t")) is .Err(.Sql)
+        jtvf_one(mut db, "sc_ord_rhs", "SELECT json_array((SELECT value FROM json_each('[[1],[2]]') ORDER BY rowid, 0 AND 1 IN (abs(key))))", "[\"[1]\"]")
+
+        // Result aliases are function-free for syntactic EP_HasFunc folding (resolved after parse-time 0-AND/IN()).
+        jtvf_one(mut db, "al_0and_v", "SELECT json_array((SELECT coalesce(value, NULL) AS v FROM json_each('[[1],[2]]') ORDER BY rowid, 0 AND v))", "[[1]]")
+        jtvf_one(mut db, "al_v_ein", "SELECT json_array((SELECT coalesce(value, NULL) AS v FROM json_each('[[1],[2]]') ORDER BY rowid, v IN ()))", "[[1]]")
+        jtvf_one(mut db, "al_v_insub", "SELECT json_array((SELECT coalesce(value, NULL) AS v FROM json_each('[[1],[2]]') ORDER BY rowid, 0 AND (v IN (SELECT 1))))", "[[1]]")
+        jtvf_one(mut db, "al_v_paren", "SELECT json_array((SELECT coalesce(value, NULL) AS v FROM json_each('[[1],[2]]') ORDER BY rowid, (0 AND v)))", "[[1]]")
+        jtvf_one(mut db, "al_v_rli", "SELECT json_array((SELECT coalesce(value, NULL) AS v FROM json_each('[[1],[2]]') ORDER BY rowid, 0 AND (1, v) IN ((1, 'a'))))", "[[1]]")
+        jtvf_one(mut db, "al_v_scr", "SELECT json_array((SELECT coalesce(value, NULL) AS v FROM json_each('[[1],[2]]') ORDER BY rowid, 0 AND 'a' IN (v)))", "[[1]]")
+        jtvf_one(mut db, "al_v_bare", "SELECT json_array((SELECT coalesce(value, NULL) AS v FROM json_each('[[1],[2]]') ORDER BY rowid, v))", "[\"[1]\"]")
+        jtvf_one(mut db, "al_ctrl_fn", "SELECT json_array((SELECT coalesce(value, NULL) AS v FROM json_each('[[1],[2]]') ORDER BY rowid, 0 AND coalesce(value, NULL)))", "[\"[1]\"]")
+        jtvf_one(mut db, "al_pfn", "SELECT json_array((SELECT value FROM json_each('[[1],[2]]') ORDER BY rowid, 0 AND (abs(key))))", "[\"[1]\"]")
     }
 }

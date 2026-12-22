@@ -666,7 +666,7 @@ priv fn expr_matches_mode(q: Query, e: ExprId, depth: u32, mode: ExprScanMode) -
     if depth >= MAX_EXPR_DEPTH { return match mode { .Reaches(_) => false, _ => true } }
     if mode is .Reaches(target) && e == target { return true }
     if mode is .EpCollInclAgg && e.raw < q.facts.len() && q.facts[e.raw].ep_collate { return true }
-    if e.raw >= q.exprs.len() { return false }
+    if e.raw >= q.exprs.len() { return mode is .EpHasFunc }
     if mode is .EmptyInSub && (q.exprs[e.raw].hint & EXPR_HINT_EMPTY_IN_SUB) != 0 { return true }
     if mode is .EpCollInclAgg && q.exprs[e.raw].collate is .Some { return true }
     if mode is .EpHasFunc {
@@ -748,7 +748,8 @@ priv fn expr_matches_mode(q: Query, e: ExprId, depth: u32, mode: ExprScanMode) -
             if is_fn && (x.op == OP_ARROW || x.op == OP_ARROW2) { return true }
             expr_matches_mode(q, x.lhs, next, mode) || expr_matches_mode(q, x.rhs, next, mode)
         }
-        .Neg(x) | .Not(x) | .Positive(x) | .Alias(x) => expr_matches_mode(q, x, next, mode),
+        .Alias(x) => if mode is .EpHasFunc { false } else { expr_matches_mode(q, x, next, mode) },
+        .Neg(x) | .Not(x) | .Positive(x) => expr_matches_mode(q, x, next, mode),
         .IsNull(x) => expr_matches_mode(q, x.operand, next, mode),
         .And(a, b) | .Or(a, b) => expr_matches_mode(q, a, next, mode) || expr_matches_mode(q, b, next, mode),
         .Between(x) => expr_matches_mode(q, x.operand, next, mode) ||
@@ -765,7 +766,8 @@ priv fn expr_matches_mode(q: Query, e: ExprId, depth: u32, mode: ExprScanMode) -
                 return if x.id == std.u32.MAX { expr_matches_mode(q, x.probe, next, mode) } else { !(mode is .Reaches(_)) }
             }
             if visit_probe && expr_matches_mode(q, x.probe, next, mode) { return true }
-            for k in 0..n {
+            let lim: u64 = if mode is .EpHasFunc && x.kind is .RowListIn { q.sets[x.id].width.to_u64() } else { n }
+            for k in 0..lim {
                 if expr_matches_mode(q, q.args[base + k], next, mode) { return true }
             }
             false
