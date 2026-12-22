@@ -73,35 +73,35 @@ priv fn json_at_scalar_end(bytes: [u8], i: u64, delim: ScalarDelim) -> bool {
     }
 }
 
-@inline @overflow(wrap)
+@inline(always) @overflow(wrap)
 priv fn match_true_raw(bytes: [u8], i: u64) -> bool {
     i <= bytes.len && bytes.len - i >= 4
         && std.bytes.load_u32_le(bytes, i) == 0x6575_7274u32
 }
 
-@inline @overflow(wrap)
+@inline(always) @overflow(wrap)
 priv fn match_false_raw(bytes: [u8], i: u64) -> bool {
     i <= bytes.len && bytes.len - i >= 5 && bytes[i] == 'f'
         && std.bytes.load_u32_le(bytes, i + 1) == 0x6573_6c61u32
 }
 
-@inline @overflow(wrap)
+@inline(always) @overflow(wrap)
 priv fn match_null_raw(bytes: [u8], i: u64) -> bool {
     i <= bytes.len && bytes.len - i >= 4
         && std.bytes.load_u32_le(bytes, i) == 0x6c6c_756eu32
 }
 
-@inline @overflow(wrap)
+@inline(always) @overflow(wrap)
 priv fn match_true(bytes: [u8], i: u64) -> bool {
     match_true_raw(bytes, i) && json_at_value_end(bytes, i + 4)
 }
 
-@inline @overflow(wrap)
+@inline(always) @overflow(wrap)
 priv fn match_false(bytes: [u8], i: u64) -> bool {
     match_false_raw(bytes, i) && json_at_value_end(bytes, i + 5)
 }
 
-@inline @overflow(wrap)
+@inline(always) @overflow(wrap)
 priv fn match_null(bytes: [u8], i: u64) -> bool {
     match_null_raw(bytes, i) && json_at_value_end(bytes, i + 4)
 }
