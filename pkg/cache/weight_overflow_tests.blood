@@ -1,0 +1,163 @@
+/// Weight-accounting near `std.u64.MAX` under `Policy.Lru` and `Policy.TinyLfu`.
+namespace cache
+
+priv fn weight_overflow_cache<K: Eq + Hash, V>(cfg: Config) -> Cache<K, V> {
+    match (try Cache.new<K, V>(cfg)) {
+        .Ok(c) => move c,
+        .Err(_) => {
+            assert false
+            weight_overflow_cache<K, V>(Config { max_entries: 1u64 })
+        },
+    }
+}
+
+test "Cache TinyLfu weight-limit admission rejects cold fresh entry without evicting Window or Main" {
+    let c: Cache<u64, u64> = weight_overflow_cache<u64, u64>(Config {
+        max_entries: 16u64,
+        max_weight: std.u64.MAX,
+        policy: .TinyLfu,
+    })
+    assert c.put_weighted(10u64, 100u64, 1000u64) is .None
+    assert c.put_weighted(20u64, 200u64, 100u64) is .None
+    for _r in 0u64..5u64 {
+        let _ = c.get(10u64)
+    }
+    assert c.seg_count[SEG_PROTECTED.to_u64()] == 1u64
+    assert c.seg_weight[SEG_PROTECTED.to_u64()] == 1000u64
+    assert c.seg_weight[SEG_WINDOW.to_u64()] == 100u64
+    c.reset_stats()
+    let w: u64 = std.u64.MAX - 500u64
+    assert c.put_weighted(99u64, 990u64, w) is .None
+    let st: Stats = c.stats()
+    assert st.rejected_admission == 1u64
+    assert st.entries == 2u64 && c.weight() == 1100u64
+    assert c.contains(10u64) && c.contains(20u64) && !c.contains(99u64)
+    assert c.seg_weight[SEG_PROTECTED.to_u64()] == 1000u64
+    assert c.seg_weight[SEG_WINDOW.to_u64()] == 100u64
+    assert c.seg_weight[0] + c.seg_weight[1] + c.seg_weight[2] == c.weight()
+}
+
+test "Cache TinyLfu weight-limit admission accepts hotter fresh entry and evicts Main" {
+    let c: Cache<u64, u64> = weight_overflow_cache<u64, u64>(Config {
+        max_entries: 16u64,
+        max_weight: std.u64.MAX,
+        policy: .TinyLfu,
+    })
+    assert c.put_weighted(10u64, 100u64, 1000u64) is .None
+    assert c.put_weighted(20u64, 200u64, 100u64) is .None
+    let _ = c.get(10u64)
+    assert c.seg_count[SEG_PROTECTED.to_u64()] == 1u64
+    sketch_clear(mut c.sketch)
+    let cand_hash: u64 = mix_hash(std.Hash.hash(99u64)).to_u32().to_u64()
+    let vic_hash: u64 = mix_hash(std.Hash.hash(10u64)).to_u32().to_u64()
+    sketch_increment(mut c.sketch, cand_hash)
+    assert sketch_estimate(c.sketch, cand_hash) > sketch_estimate(c.sketch, vic_hash)
+    c.reset_stats()
+    let w: u64 = std.u64.MAX - 500u64
+    assert c.put_weighted(99u64, 990u64, w) is .None
+    let st: Stats = c.stats()
+    assert st.rejected_admission == 0u64
+    assert st.entries == 1u64 && c.weight() == w
+    assert !c.contains(10u64) && !c.contains(20u64)
+    assert c.peek(99u64) is .Some(990u64)
+    assert c.seg_weight[0] + c.seg_weight[1] + c.seg_weight[2] == c.weight()
+}
+
+test "Cache TinyLfu weight-limit eviction drains Window before touching Main" {
+    let c: Cache<u64, u64> = weight_overflow_cache<u64, u64>(Config {
+        max_entries: 16u64,
+        max_weight: std.u64.MAX,
+        policy: .TinyLfu,
+    })
+    assert c.put_weighted(10u64, 100u64, 1000u64) is .None
+    assert c.put_weighted(20u64, 200u64, 1u64) is .None
+    let _ = c.get(10u64)
+    assert c.put_weighted(20u64, 201u64, 2000u64) is .Some(200u64)
+    assert c.seg_count[SEG_PROTECTED.to_u64()] == 1u64
+    assert c.seg_weight[SEG_WINDOW.to_u64()] == 2000u64
+    c.reset_stats()
+    let w: u64 = std.u64.MAX - 2500u64
+    assert c.put_weighted(99u64, 990u64, w) is .None
+    let st: Stats = c.stats()
+    assert st.rejected_admission == 0u64 && st.evicted_capacity == 1u64
+    assert c.contains(10u64) && !c.contains(20u64) && c.contains(99u64)
+    assert c.len() == 2u64 && c.weight() == std.u64.MAX - 1500u64
+    assert c.seg_weight[SEG_PROTECTED.to_u64()] == 1000u64
+    assert c.seg_weight[0] + c.seg_weight[1] + c.seg_weight[2] == c.weight()
+}
+
+test "Cache live overwrite near u64.MAX stays in place under Lru and TinyLfu" {
+    let half: u64 = 0x8000_0000_0000_0010u64
+    let policies: [Policy; 2] = [Policy.Lru, Policy.TinyLfu]
+    for pi in 0u64..2u64 {
+        let c: Cache<u64, u64> = weight_overflow_cache<u64, u64>(Config {
+            max_entries: 16u64,
+            max_weight: std.u64.MAX,
+            policy: policies[pi],
+        })
+        assert c.put_weighted(1u64, 10u64, 10u64) is .None
+        assert c.put_weighted(2u64, 20u64, half) is .None
+        let _ = c.get(1u64)
+        if policies[pi] is Policy.TinyLfu {
+            assert c.seg_count[SEG_PROTECTED.to_u64()] == 1u64
+            assert c.seg_weight[SEG_PROTECTED.to_u64()] == 10u64
+        }
+        c.reset_stats()
+        let w: u64 = std.u64.MAX - 100u64
+        assert c.put_weighted(1u64, 11u64, w) is .Some(10u64)
+        let st: Stats = c.stats()
+        assert st.updates == 1u64 && st.inserts == 0u64 && st.rejected_admission == 0u64
+        assert c.len() == 1u64 && c.weight() == w
+        assert c.contains(1u64) && !c.contains(2u64)
+        assert c.peek(1u64) is .Some(11u64)
+        if policies[pi] is Policy.TinyLfu {
+            assert c.seg_count[SEG_PROTECTED.to_u64()] == 1u64
+            assert c.seg_weight[SEG_PROTECTED.to_u64()] == w
+            assert c.seg_count[SEG_WINDOW.to_u64()] == 0u64
+        } else {
+            assert c.seg_count[SEG_WINDOW.to_u64()] == 1u64
+            assert c.seg_weight[SEG_WINDOW.to_u64()] == w
+        }
+        assert c.seg_weight[0] + c.seg_weight[1] + c.seg_weight[2] == c.weight()
+
+        assert c.put_weighted(3u64, 30u64, 5u64) is .None
+        assert c.len() == 2u64 && c.weight() == w + 5u64
+        c.reset_stats()
+        assert c.put_weighted(1u64, 12u64, std.u64.MAX) is .Some(11u64)
+        let st2: Stats = c.stats()
+        assert st2.updates == 1u64 && st2.inserts == 0u64
+        assert c.len() == 1u64 && c.weight() == std.u64.MAX
+        assert c.contains(1u64) && !c.contains(3u64)
+        assert c.peek(1u64) is .Some(12u64)
+        if policies[pi] is Policy.TinyLfu {
+            assert c.seg_count[SEG_PROTECTED.to_u64()] == 1u64
+            assert c.seg_weight[SEG_PROTECTED.to_u64()] == std.u64.MAX
+        } else {
+            assert c.seg_weight[SEG_WINDOW.to_u64()] == std.u64.MAX
+        }
+        assert c.seg_weight[0] + c.seg_weight[1] + c.seg_weight[2] == c.weight()
+    }
+}
+
+test "Cache expired overwrite near u64.MAX follows fresh-insert accounting" {
+    let other_w: u64 = 100_000_000_000_000_000u64
+    let policies: [Policy; 2] = [Policy.Lru, Policy.TinyLfu]
+    for pi in 0u64..2u64 {
+        let c: Cache<u64, u64> = weight_overflow_cache<u64, u64>(Config {
+            max_weight: std.u64.MAX,
+            ttl_ns: 1000u64,
+            policy: policies[pi],
+        })
+        assert c.put_weighted_at(2u64, 20u64, other_w, 900u64) is .None
+        assert c.put_weighted_at(1u64, 10u64, 10u64, 10u64) is .None
+        c.reset_stats()
+        let w: u64 = std.u64.MAX - 50_000_000_000_000_000u64
+        assert c.put_weighted_at(1u64, 11u64, w, 1100u64) is .None
+        let st: Stats = c.stats()
+        assert st.evicted_expired == 1u64 && st.inserts == 1u64 && st.updates == 0u64
+        assert c.len() == 1u64 && c.weight() == w
+        assert c.contains_at(1u64, 1100u64) && c.peek_at(1u64, 1100u64) is .Some(11u64)
+        assert !c.contains_at(2u64, 1100u64)
+        assert c.seg_weight[0] + c.seg_weight[1] + c.seg_weight[2] == c.weight()
+    }
+}
