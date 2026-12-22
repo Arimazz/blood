@@ -49,8 +49,9 @@ priv fn require_owns_buf(m: BirModule, ty: u32, mut abi: AbiMemo, what: view str
 /// (`unit`, `bool`, `scalar`, `simd`, `str`) return at once; `view`, `mut`, `buf`, `slice`,
 /// `RuntimeCell`, `fn` and `closure` check only their immediate element, result, or parameter
 /// ids (a `view`/`mut` of a `slice` also checks the slice's element id) and stop, allocating no
-/// seen set. `array`, `tuple`, `struct` and `enum` recurse into their children guarded by
-/// `seen`/`spill`, so cyclic nominal graphs stay finite. Nonzero struct, enum, and field
+/// seen set. `array`, `tuple`, `struct` and `enum` walk their children iteratively on an explicit
+/// stack guarded by `seen`/`spill`, so cyclic or deeply nested graphs stay finite without risking
+/// host stack overflow. Nonzero struct, enum, and field
 /// alignments are checked via [[check_const_align]], and [[layout_fault]] checks for
 /// `repr_has_layout_check` structs are deferred until after the entire reachable graph passes
 /// bounds checks (so recursive-group cycles cannot invoke `view_is_pair` on an unvisited OOB id).
@@ -90,60 +91,98 @@ priv fn check_view_like_elem(m: BirModule, ty: u32, elem: u32, what: view str) f
     }
 }
 
-priv fn check_type_ids_walk(m: BirModule, abi: AbiMemo, ty: u32, what: view str, mut seen: Vec<u32>, mut spill: SpillU32Set, mut repr_defs: Vec<u32>) fails { BodyGap } {
-    if ty.to_u64() >= m.types.len() {
-        fail BodyGap { reason: "${what} type ${ty.to_u64()} has unresolved type id (past ${m.types.len()})" }
-    }
-    match m.types[ty.to_u64()] {
-        BirTypeNode.Unit | BirTypeNode.Bool | BirTypeNode.Scalar { .. } | BirTypeNode.Simd { .. } |
-        BirTypeNode.Str => ()
-        BirTypeNode.View { elem } | BirTypeNode.Mut { elem } => check_view_like_elem(m, ty, elem, what)?
-        BirTypeNode.Buf { elem } | BirTypeNode.Slice { elem } => check_child_type_id(m, ty, elem, "element type", what)?
-        BirTypeNode.RuntimeCell { elem, .. } => check_child_type_id(m, ty, elem, "cell element type", what)?
-        BirTypeNode.Array { elem, .. } => {
-            if spill_u32_has(seen, mut spill, ty) { return }
-            spill_u32_push(mut seen, mut spill, ty)
-            check_type_ids_walk(m, abi, elem, what, mut seen, mut spill, mut repr_defs)?
-        }
-        BirTypeNode.Tuple { items } => {
-            if spill_u32_has(seen, mut spill, ty) { return }
-            spill_u32_push(mut seen, mut spill, ty)
-            for i in 0..items.len() { check_type_ids_walk(m, abi, items[i], what, mut seen, mut spill, mut repr_defs)? }
-        }
-        BirTypeNode.Struct { def } => {
-            if spill_u32_has(seen, mut spill, ty) { return }
-            spill_u32_push(mut seen, mut spill, ty)
-            let Option.Some(row) = memo_struct_row(abi, def) else {
-                fail BodyGap { reason: "${what} type ${ty.to_u64()} has unresolved struct row ${def.to_u64()}" }
-            }
-            let s = m.structs[row.to_u64()]
-            if s.align != 0u32 { check_const_align(s.align.to_u64(), "struct")? }
-            for fi in 0..s.fields.len() {
-                if s.fields[fi].align != 0u32 { check_const_align(s.fields[fi].align.to_u64(), "struct field")? }
-                check_type_ids_walk(m, abi, s.fields[fi].ty, what, mut seen, mut spill, mut repr_defs)?
-            }
-            if repr_has_layout_check(s.repr) { repr_defs.push(def) }
-        }
-        BirTypeNode.Enum { def } => {
-            if spill_u32_has(seen, mut spill, ty) { return }
-            spill_u32_push(mut seen, mut spill, ty)
-            let Option.Some(row) = memo_enum_row(abi, def) else {
-                fail BodyGap { reason: "${what} type ${ty.to_u64()} has unresolved enum row ${def.to_u64()}" }
-            }
-            let e = m.enums[row.to_u64()]
-            if e.align != 0u32 { check_const_align(e.align.to_u64(), "enum")? }
-            for vi in 0..e.variants.len() {
-                let fs = e.variants[vi].fields
-                for fi in 0..fs.len() {
-                    if fs[fi].align != 0u32 { check_const_align(fs[fi].align.to_u64(), "enum field")? }
-                    check_type_ids_walk(m, abi, fs[fi].ty, what, mut seen, mut spill, mut repr_defs)?
+@derive(Copy)
+priv enum TypeIdStep {
+    Type { ty: u32 }
+    StructFieldAlign { align: u32 }
+    EnumFieldAlign { align: u32 }
+    Repr { def: u32 }
+}
+
+priv fn check_type_ids_walk(m: BirModule, abi: AbiMemo, root: u32, what: view str, mut seen: Vec<u32>, mut spill: SpillU32Set, mut repr_defs: Vec<u32>) fails { BodyGap } {
+    let stack: Vec<TypeIdStep> = Vec.new()
+    loop (cur: TypeIdStep = TypeIdStep.Type { ty: root }) {
+        match cur {
+            TypeIdStep.StructFieldAlign { align } => check_const_align(align.to_u64(), "struct field")?
+            TypeIdStep.EnumFieldAlign { align } => check_const_align(align.to_u64(), "enum field")?
+            TypeIdStep.Repr { def } => repr_defs.push(def)
+            TypeIdStep.Type { ty } => {
+                if ty.to_u64() >= m.types.len() {
+                    fail BodyGap { reason: "${what} type ${ty.to_u64()} has unresolved type id (past ${m.types.len()})" }
+                }
+                match m.types[ty.to_u64()] {
+                    BirTypeNode.Unit | BirTypeNode.Bool | BirTypeNode.Scalar { .. } | BirTypeNode.Simd { .. } |
+                    BirTypeNode.Str => ()
+                    BirTypeNode.View { elem } | BirTypeNode.Mut { elem } => check_view_like_elem(m, ty, elem, what)?
+                    BirTypeNode.Buf { elem } | BirTypeNode.Slice { elem } => check_child_type_id(m, ty, elem, "element type", what)?
+                    BirTypeNode.RuntimeCell { elem, .. } => check_child_type_id(m, ty, elem, "cell element type", what)?
+                    BirTypeNode.Array { elem, .. } => {
+                        if !spill_u32_has(seen, mut spill, ty) {
+                            spill_u32_push(mut seen, mut spill, ty)
+                            continue(TypeIdStep.Type { ty: elem })
+                        }
+                    }
+                    BirTypeNode.Tuple { items } => {
+                        if !spill_u32_has(seen, mut spill, ty) {
+                            spill_u32_push(mut seen, mut spill, ty)
+                            let i = items.len()
+                            while i > 0u64 {
+                                i = i - 1u64
+                                stack.push(TypeIdStep.Type { ty: items[i] })
+                            }
+                        }
+                    }
+                    BirTypeNode.Struct { def } => {
+                        if !spill_u32_has(seen, mut spill, ty) {
+                            spill_u32_push(mut seen, mut spill, ty)
+                            let Option.Some(row) = memo_struct_row(abi, def) else {
+                                fail BodyGap { reason: "${what} type ${ty.to_u64()} has unresolved struct row ${def.to_u64()}" }
+                            }
+                            let s = m.structs[row.to_u64()]
+                            if s.align != 0u32 { check_const_align(s.align.to_u64(), "struct")? }
+                            if repr_has_layout_check(s.repr) { stack.push(TypeIdStep.Repr { def }) }
+                            let fi = s.fields.len()
+                            while fi > 0u64 {
+                                fi = fi - 1u64
+                                let fty = s.fields[fi].ty
+                                let fal = s.fields[fi].align
+                                stack.push(TypeIdStep.Type { ty: fty })
+                                if fal != 0u32 { stack.push(TypeIdStep.StructFieldAlign { align: fal }) }
+                            }
+                        }
+                    }
+                    BirTypeNode.Enum { def } => {
+                        if !spill_u32_has(seen, mut spill, ty) {
+                            spill_u32_push(mut seen, mut spill, ty)
+                            let Option.Some(row) = memo_enum_row(abi, def) else {
+                                fail BodyGap { reason: "${what} type ${ty.to_u64()} has unresolved enum row ${def.to_u64()}" }
+                            }
+                            let e = m.enums[row.to_u64()]
+                            if e.align != 0u32 { check_const_align(e.align.to_u64(), "enum")? }
+                            let vi = e.variants.len()
+                            while vi > 0u64 {
+                                vi = vi - 1u64
+                                let fs = e.variants[vi].fields
+                                let fi = fs.len()
+                                while fi > 0u64 {
+                                    fi = fi - 1u64
+                                    let fty = fs[fi].ty
+                                    let fal = fs[fi].align
+                                    stack.push(TypeIdStep.Type { ty: fty })
+                                    if fal != 0u32 { stack.push(TypeIdStep.EnumFieldAlign { align: fal }) }
+                                }
+                            }
+                        }
+                    }
+                    BirTypeNode.Fn { params, ret } | BirTypeNode.Closure { params, ret } => {
+                        for p in params { check_child_type_id(m, ty, p.ty, "parameter type", what)? }
+                        check_child_type_id(m, ty, ret, "result type", what)?
+                    }
                 }
             }
         }
-        BirTypeNode.Fn { params, ret } | BirTypeNode.Closure { params, ret } => {
-            for p in params { check_child_type_id(m, ty, p.ty, "parameter type", what)? }
-            check_child_type_id(m, ty, ret, "result type", what)?
-        }
+        let .Some(next) = stack.try_pop() else { break }
+        continue(next)
     }
 }
 
