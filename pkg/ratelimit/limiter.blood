@@ -121,6 +121,8 @@ pub fn Limiter.set_config(mut lim: Limiter, now_ns: u64, config: Config) {
     }
     // Capture current state at `now_ns` under `old_p`.
     let eff_now: u64 = if now_ns > lim.state.last_ns { now_ns } else { lim.state.last_ns }
+    let rc_changed: bool = old_p.rate != new_p.rate
+    let (rc_count, rc_prev, rc_ns): (u8, u64, u64) = bucket_next_rate_change(lim.state, rc_changed, eff_now)
     if old_p.rate.is_unlimited() {
         // Was full / unlimited -> starts full under new config.
         lim.params = new_p
@@ -129,7 +131,11 @@ pub fn Limiter.set_config(mut lim: Limiter, now_ns: u64, config: Config) {
             debt_lo: 0,
             debt_hi: 0,
             debt_rem: 0,
+            last_event_hi: 0,
             last_event_ns: eff_now,
+            rate_change_count: rc_count,
+            prev_rate_change_ns: rc_prev,
+            rate_change_ns: rc_ns,
         }
         return
     }
@@ -142,7 +148,11 @@ pub fn Limiter.set_config(mut lim: Limiter, now_ns: u64, config: Config) {
             debt_lo: new_p.burst - kept,
             debt_hi: 0,
             debt_rem: 0,
+            last_event_hi: 0,
             last_event_ns: eff_now,
+            rate_change_count: rc_count,
+            prev_rate_change_ns: rc_prev,
+            rate_change_ns: rc_ns,
         }
         return
     }
@@ -157,7 +167,11 @@ pub fn Limiter.set_config(mut lim: Limiter, now_ns: u64, config: Config) {
             debt_lo: new_debt.lo,
             debt_hi: new_debt.hi,
             debt_rem: new_debt.rem,
+            last_event_hi: 0,
             last_event_ns: eff_now,
+            rate_change_count: rc_count,
+            prev_rate_change_ns: rc_prev,
+            rate_change_ns: rc_ns,
         }
         return
     }
@@ -203,18 +217,18 @@ pub fn Limiter.set_config(mut lim: Limiter, now_ns: u64, config: Config) {
             sum
         }
     }
-    let new_wait: u64 = if rat_le(new_debt, new_p.burst_time) {
-        0
-    } else {
-        rat_ceil_u64(rat_sub_sat(new_debt, new_p.burst_time, new_p.rate.num))
-    }
+    let (ev_hi, ev_lo): (u64, u64) = bucket_wait_event_128(eff_now, new_debt, new_p.burst_time, new_p.rate.num)
     lim.params = new_p
     lim.state = BucketState {
         last_ns: eff_now,
         debt_lo: new_debt.lo,
         debt_hi: new_debt.hi,
         debt_rem: new_debt.rem,
-        last_event_ns: std.u64.saturating_add(eff_now, new_wait),
+        last_event_hi: ev_hi,
+        last_event_ns: ev_lo,
+        rate_change_count: rc_count,
+        prev_rate_change_ns: rc_prev,
+        rate_change_ns: rc_ns,
     }
 }
 
