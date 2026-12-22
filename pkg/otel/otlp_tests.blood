@@ -430,25 +430,33 @@ test "otlp proto and json encode multi-scope tracestate batches with zero heap a
 
     let doc_pair: std.json.Doc = std.json.Doc.parse_bytes(js_buf.view_of())?
     let pair_root: std.json.DocNode = doc_pair.root()
-    let pair_rspans: std.json.DocNode = (pair_root.get("resourceSpans") ?? pair_root)
+    let pair_rspans: std.json.DocNode = pair_root.get("resourceSpans") ?? fail Error.Encode { detail: "missing resourceSpans" }
+    assert pair_rspans.is_array()
     assert pair_rspans.len() == 1u64
-    let pair_rs0: std.json.DocNode = (pair_rspans.at(0u64) ?? pair_rspans)
-    let pair_scopes: std.json.DocNode = (pair_rs0.get("scopeSpans") ?? pair_rs0)
+    let pair_rs0: std.json.DocNode = pair_rspans.at(0u64) ?? fail Error.Encode { detail: "missing resourceSpans[0]" }
+    let pair_scopes: std.json.DocNode = pair_rs0.get("scopeSpans") ?? fail Error.Encode { detail: "missing scopeSpans" }
+    assert pair_scopes.is_array()
     assert pair_scopes.len() == 2u64
-    let pair_ss0: std.json.DocNode = (pair_scopes.at(0u64) ?? pair_scopes)
-    let pair_scope0: std.json.DocNode = (pair_ss0.get("scope") ?? pair_ss0)
-    assert (pair_scope0.get("name") ?? pair_scope0).as_str() == .Some("scope.a")
-    let pair_spans0: std.json.DocNode = (pair_ss0.get("spans") ?? pair_ss0)
+    let pair_ss0: std.json.DocNode = pair_scopes.at(0u64) ?? fail Error.Encode { detail: "missing scopeSpans[0]" }
+    let pair_scope0: std.json.DocNode = pair_ss0.get("scope") ?? fail Error.Encode { detail: "missing scope" }
+    let pair_name0: std.json.DocNode = pair_scope0.get("name") ?? fail Error.Encode { detail: "missing scope name" }
+    assert pair_name0.as_str() == .Some("scope.a")
+    let pair_spans0: std.json.DocNode = pair_ss0.get("spans") ?? fail Error.Encode { detail: "missing spans" }
+    assert pair_spans0.is_array()
     assert pair_spans0.len() == 1u64
-    let pair_span0: std.json.DocNode = (pair_spans0.at(0u64) ?? pair_spans0)
-    assert (pair_span0.get("name") ?? pair_span0).as_str() == .Some("op-a")
-    let pair_ss1: std.json.DocNode = (pair_scopes.at(1u64) ?? pair_scopes)
-    let pair_scope1: std.json.DocNode = (pair_ss1.get("scope") ?? pair_ss1)
-    assert (pair_scope1.get("name") ?? pair_scope1).as_str() == .Some("scope.b")
-    let pair_spans1: std.json.DocNode = (pair_ss1.get("spans") ?? pair_ss1)
+    let pair_span0: std.json.DocNode = pair_spans0.at(0u64) ?? fail Error.Encode { detail: "missing spans[0]" }
+    let pair_span_name0: std.json.DocNode = pair_span0.get("name") ?? fail Error.Encode { detail: "missing span name" }
+    assert pair_span_name0.as_str() == .Some("op-a")
+    let pair_ss1: std.json.DocNode = pair_scopes.at(1u64) ?? fail Error.Encode { detail: "missing scopeSpans[1]" }
+    let pair_scope1: std.json.DocNode = pair_ss1.get("scope") ?? fail Error.Encode { detail: "missing scope" }
+    let pair_name1: std.json.DocNode = pair_scope1.get("name") ?? fail Error.Encode { detail: "missing scope name" }
+    assert pair_name1.as_str() == .Some("scope.b")
+    let pair_spans1: std.json.DocNode = pair_ss1.get("spans") ?? fail Error.Encode { detail: "missing spans" }
+    assert pair_spans1.is_array()
     assert pair_spans1.len() == 1u64
-    let pair_span1: std.json.DocNode = (pair_spans1.at(0u64) ?? pair_spans1)
-    assert (pair_span1.get("name") ?? pair_span1).as_str() == .Some("op-b")
+    let pair_span1: std.json.DocNode = pair_spans1.at(0u64) ?? fail Error.Encode { detail: "missing spans[0]" }
+    let pair_span_name1: std.json.DocNode = pair_span1.get("name") ?? fail Error.Encode { detail: "missing span name" }
+    assert pair_span_name1.as_str() == .Some("op-b")
 
     // > 32 distinct scopes exercises the general multi-scope fallback cleanly for both Proto and JSON
     let many: Vec<SpanData> = Vec.with_capacity<SpanData>(35u64)
@@ -463,19 +471,24 @@ test "otlp proto and json encode multi-scope tracestate batches with zero heap a
     let json_many: str = encode_spans_json(res, many.view_of())
     let doc_many: std.json.Doc = std.json.Doc.parse(json_many)?
     let many_root: std.json.DocNode = doc_many.root()
-    let many_rspans: std.json.DocNode = (many_root.get("resourceSpans") ?? many_root)
+    let many_rspans: std.json.DocNode = many_root.get("resourceSpans") ?? fail Error.Encode { detail: "missing resourceSpans" }
+    assert many_rspans.is_array()
     assert many_rspans.len() == 1u64
-    let many_rs0: std.json.DocNode = (many_rspans.at(0u64) ?? many_rspans)
-    let many_scopes: std.json.DocNode = (many_rs0.get("scopeSpans") ?? many_rs0)
+    let many_rs0: std.json.DocNode = many_rspans.at(0u64) ?? fail Error.Encode { detail: "missing resourceSpans[0]" }
+    let many_scopes: std.json.DocNode = many_rs0.get("scopeSpans") ?? fail Error.Encode { detail: "missing scopeSpans" }
+    assert many_scopes.is_array()
     assert many_scopes.len() == 35u64
     for i in 0..35u64 {
-        let ss: std.json.DocNode = (many_scopes.at(i) ?? many_scopes)
-        let sc: std.json.DocNode = (ss.get("scope") ?? ss)
-        assert (sc.get("name") ?? sc).as_str() == .Some("scope-$i")
-        let spans: std.json.DocNode = (ss.get("spans") ?? ss)
+        let ss: std.json.DocNode = many_scopes.at(i) ?? fail Error.Encode { detail: "missing scopeSpans entry" }
+        let sc: std.json.DocNode = ss.get("scope") ?? fail Error.Encode { detail: "missing scope" }
+        let sc_name: std.json.DocNode = sc.get("name") ?? fail Error.Encode { detail: "missing scope name" }
+        assert sc_name.as_str() == .Some("scope-$i")
+        let spans: std.json.DocNode = ss.get("spans") ?? fail Error.Encode { detail: "missing spans" }
+        assert spans.is_array()
         assert spans.len() == 1u64
-        let sp: std.json.DocNode = (spans.at(0u64) ?? spans)
-        assert (sp.get("name") ?? sp).as_str() == .Some("op-$i")
+        let sp: std.json.DocNode = spans.at(0u64) ?? fail Error.Encode { detail: "missing spans[0]" }
+        let sp_name: std.json.DocNode = sp.get("name") ?? fail Error.Encode { detail: "missing span name" }
+        assert sp_name.as_str() == .Some("op-$i")
     }
 }
 
