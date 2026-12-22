@@ -180,21 +180,62 @@ test "otlp scope grouping heap fallback handles 33 distinct scopes" {
     let dec: ExportTraceRequest = decode_export_trace_request(pb.view_of())?
     assert_proto_scope_groups(dec, expected_scopes.view_of(), expected_counts.view_of())
     assert_span_names(dec.resource_spans[0u64].scope_spans[0u64].spans.view_of(), ["op-0", "op-repeat"])
+    for g in 1u64..33u64 {
+        assert_span_names(dec.resource_spans[0u64].scope_spans[g].spans.view_of(), ["op-$g"])
+    }
 
     let js: str = encode_spans_json(res, spans.view_of())
     let doc: std.json.Doc = std.json.Doc.parse(js)?
     assert_json_scope_groups(doc.root(), expected_scopes.view_of(), expected_counts.view_of())
     assert_json_group_span_names(doc.root(), 0u64, ["op-0", "op-repeat"])
+    for g in 1u64..33u64 {
+        assert_json_group_span_names(doc.root(), g, ["op-$g"])
+    }
+}
+
+test "otlp scope grouping heap fallback handles consecutive same-scope runs" {
+    let res: Resource = Resource.with_service_name("heap-runs")
+    let spans: Vec<SpanData> = Vec.with_capacity<SpanData>(520u64)
+    let expected_sa: Vec<str> = Vec.with_capacity<str>(260u64)
+    let expected_sb: Vec<str> = Vec.with_capacity<str>(260u64)
+    for i in 0..520u64 {
+        let in_a: bool = ((i / 130u64) % 2u64) == 0u64
+        if in_a {
+            spans.push(scope_group_span("sA", "op-$i"))
+            expected_sa.push("op-$i")
+        } else {
+            spans.push(scope_group_span("sB", "op-$i"))
+            expected_sb.push("op-$i")
+        }
+    }
+    let expected_scopes: [str] = ["sA", "sB"]
+    let expected_counts: [u64] = [260u64, 260u64]
+
+    let pb: Vec<u8> = encode_spans_proto(res, spans.view_of())
+    let dec: ExportTraceRequest = decode_export_trace_request(pb.view_of())?
+    assert_proto_scope_groups(dec, expected_scopes, expected_counts)
+    assert_span_names(dec.resource_spans[0u64].scope_spans[0u64].spans.view_of(), expected_sa.view_of())
+    assert_span_names(dec.resource_spans[0u64].scope_spans[1u64].spans.view_of(), expected_sb.view_of())
+
+    let js: str = encode_spans_json(res, spans.view_of())
+    let doc: std.json.Doc = std.json.Doc.parse(js)?
+    assert_json_scope_groups(doc.root(), expected_scopes, expected_counts)
+    assert_json_group_span_names(doc.root(), 0u64, expected_sa.view_of())
+    assert_json_group_span_names(doc.root(), 1u64, expected_sb.view_of())
 }
 
 test "otlp scope grouping heap fallback handles 513 spans across two scopes" {
     let res: Resource = Resource.with_service_name("heap-spans")
     let spans: Vec<SpanData> = Vec.with_capacity<SpanData>(513u64)
+    let expected_s0: Vec<str> = Vec.with_capacity<str>(257u64)
+    let expected_s1: Vec<str> = Vec.with_capacity<str>(256u64)
     for i in 0..513u64 {
         if i % 2u64 == 0u64 {
             spans.push(scope_group_span("s0", "op-$i"))
+            expected_s0.push("op-$i")
         } else {
             spans.push(scope_group_span("s1", "op-$i"))
+            expected_s1.push("op-$i")
         }
     }
     let expected_scopes: [str] = ["s0", "s1"]
@@ -203,20 +244,54 @@ test "otlp scope grouping heap fallback handles 513 spans across two scopes" {
     let pb: Vec<u8> = encode_spans_proto(res, spans.view_of())
     let dec: ExportTraceRequest = decode_export_trace_request(pb.view_of())?
     assert_proto_scope_groups(dec, expected_scopes, expected_counts)
+    assert_span_names(dec.resource_spans[0u64].scope_spans[0u64].spans.view_of(), expected_s0.view_of())
+    assert_span_names(dec.resource_spans[0u64].scope_spans[1u64].spans.view_of(), expected_s1.view_of())
 
     let js: str = encode_spans_json(res, spans.view_of())
     let doc: std.json.Doc = std.json.Doc.parse(js)?
     assert_json_scope_groups(doc.root(), expected_scopes, expected_counts)
+    assert_json_group_span_names(doc.root(), 0u64, expected_s0.view_of())
+    assert_json_group_span_names(doc.root(), 1u64, expected_s1.view_of())
+}
+
+test "otlp scope grouping stack fast path handles consecutive same-scope runs" {
+    let res: Resource = Resource.with_service_name("stack-runs")
+    let spans: Vec<SpanData> = [
+        scope_group_span("sA", "a0"),
+        scope_group_span("sA", "a1"),
+        scope_group_span("sB", "b0"),
+        scope_group_span("sB", "b1"),
+        scope_group_span("sB", "b2"),
+        scope_group_span("sA", "a2"),
+    ]
+    let expected_scopes: [str] = ["sA", "sB"]
+    let expected_counts: [u64] = [3u64, 3u64]
+
+    let pb: Vec<u8> = encode_spans_proto(res, spans.view_of())
+    let dec: ExportTraceRequest = decode_export_trace_request(pb.view_of())?
+    assert_proto_scope_groups(dec, expected_scopes, expected_counts)
+    assert_span_names(dec.resource_spans[0u64].scope_spans[0u64].spans.view_of(), ["a0", "a1", "a2"])
+    assert_span_names(dec.resource_spans[0u64].scope_spans[1u64].spans.view_of(), ["b0", "b1", "b2"])
+
+    let js: str = encode_spans_json(res, spans.view_of())
+    let doc: std.json.Doc = std.json.Doc.parse(js)?
+    assert_json_scope_groups(doc.root(), expected_scopes, expected_counts)
+    assert_json_group_span_names(doc.root(), 0u64, ["a0", "a1", "a2"])
+    assert_json_group_span_names(doc.root(), 1u64, ["b0", "b1", "b2"])
 }
 
 test "otlp scope grouping stack fast path handles 512 spans across two scopes" {
     let res: Resource = Resource.with_service_name("stack-spans")
     let spans: Vec<SpanData> = Vec.with_capacity<SpanData>(512u64)
+    let expected_s0: Vec<str> = Vec.with_capacity<str>(256u64)
+    let expected_s1: Vec<str> = Vec.with_capacity<str>(256u64)
     for i in 0..512u64 {
         if i % 2u64 == 0u64 {
             spans.push(scope_group_span("s0", "op-$i"))
+            expected_s0.push("op-$i")
         } else {
             spans.push(scope_group_span("s1", "op-$i"))
+            expected_s1.push("op-$i")
         }
     }
     let expected_scopes: [str] = ["s0", "s1"]
@@ -225,10 +300,14 @@ test "otlp scope grouping stack fast path handles 512 spans across two scopes" {
     let pb: Vec<u8> = encode_spans_proto(res, spans.view_of())
     let dec: ExportTraceRequest = decode_export_trace_request(pb.view_of())?
     assert_proto_scope_groups(dec, expected_scopes, expected_counts)
+    assert_span_names(dec.resource_spans[0u64].scope_spans[0u64].spans.view_of(), expected_s0.view_of())
+    assert_span_names(dec.resource_spans[0u64].scope_spans[1u64].spans.view_of(), expected_s1.view_of())
 
     let js: str = encode_spans_json(res, spans.view_of())
     let doc: std.json.Doc = std.json.Doc.parse(js)?
     assert_json_scope_groups(doc.root(), expected_scopes, expected_counts)
+    assert_json_group_span_names(doc.root(), 0u64, expected_s0.view_of())
+    assert_json_group_span_names(doc.root(), 1u64, expected_s1.view_of())
 }
 
 test "otlp scope grouping encodes empty and single-span batches with _into variants" {

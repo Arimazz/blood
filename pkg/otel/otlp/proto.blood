@@ -445,8 +445,10 @@ priv fn group_span_scopes_stack(
     mut group_rep: [u64; 32],
     mut span_group: [u16; 512],
 ) -> Option<u64> {
+    let max_spans: u64 = span_group.len()
+    let max_groups: u64 = group_rep.len()
     let n_spans: u64 = spans.len()
-    if n_spans > SCOPE_GROUP_STACK_SPANS { return .None }
+    if n_spans > SCOPE_GROUP_STACK_SPANS || n_spans > max_spans { return .None }
     let n_groups: u64 = 0u64
     let last_gi: u64 = 0u64
     let have_last: bool = false
@@ -455,6 +457,7 @@ priv fn group_span_scopes_stack(
             last_gi
         } else {
             for g in 0..n_groups {
+                if have_last && g == last_gi { continue }
                 if scopes_match(spans[group_rep[g]].scope, spans[i].scope) {
                     break g
                 }
@@ -463,7 +466,7 @@ priv fn group_span_scopes_stack(
             }
         }
         if found_g == n_groups {
-            if n_groups >= SCOPE_GROUP_STACK_MAX {
+            if n_groups >= max_groups {
                 break true
             }
             group_rep[n_groups] = i
@@ -493,6 +496,7 @@ priv fn group_span_scopes_heap(spans: [SpanData]) -> (Vec<u64>, Vec<Vec<u64>>) {
         } else {
             let scanned: Option<u64> = .None
             for g in 0..group_rep.len() {
+                if have_last && g == last_gi { continue }
                 if scopes_match(spans[group_rep[g]].scope, spans[i].scope) {
                     scanned = .Some(g)
                     break
