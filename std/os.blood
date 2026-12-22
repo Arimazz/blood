@@ -390,7 +390,8 @@ pub fn std.os.filter(body: |[u8], mut std.bytes.Bytes| -> ()) needs { std.os.Lib
     }
 }
 
-/// Ends the process with exit status `code`, without returning.
+/// Ends the process with exit status `code`, without returning. To set the status when a program
+/// finishes normally, return a `u8` from `main`, which needs no FFI.
 pub fn std.os.exit(code: u8) needs { std.os.Libc } {
     std.rt.profile_process_exit()
     if std.os.target() is .Windows {
