@@ -1553,7 +1553,7 @@ test "unnamed clickable controls derive a11y labels from visible contained or st
 priv struct DerivedNamesApp {}
 
 priv fn derived_names_draw(_s: DerivedNamesApp, mut v: ui.View<NameBtnMsg>) {
-    v.col("droot", ui.Box { gap: 4.0, w: ui.Sizing.Fixed { pt: 240.0 }, h: ui.Sizing.Fixed { pt: 460.0 } }, |mut v| {
+    v.col("droot", ui.Box { gap: 4.0, w: ui.Sizing.Fixed { pt: 240.0 }, h: ui.Sizing.Fixed { pt: 620.0 } }, |mut v| {
         v.col("clip_btn", ui.Box { w: ui.Sizing.Fixed { pt: 200.0 }, h: ui.Sizing.Fixed { pt: 100.0 } }, |mut v| {
             v.on_click(NameBtnMsg.Click)
             v.text("ok", "Open", ui.StyleId.none())
@@ -1584,6 +1584,7 @@ priv fn derived_names_draw(_s: DerivedNamesApp, mut v: ui.View<NameBtnMsg>) {
             let bd_st = v.style(ui.Style { overlay: true, blocks_input: true })
             v.col("bd", ui.Box { style: bd_st, w: ui.Sizing.Fixed { pt: 200.0 }, h: ui.Sizing.Fixed { pt: 40.0 } }, |mut v| {
                 v.on_click(NameBtnMsg.Click)
+                v.text("bd_child", "ScrimChild", ui.StyleId.none())
             })
         })
         v.stack("st_guard", ui.Box { w: ui.Sizing.Fixed { pt: 200.0 }, h: ui.Sizing.Fixed { pt: 40.0 } }, |mut v| {
@@ -1613,6 +1614,21 @@ priv fn derived_names_draw(_s: DerivedNamesApp, mut v: ui.View<NameBtnMsg>) {
         v.col("drag_btn", ui.Box { w: ui.Sizing.Fixed { pt: 120.0 }, h: ui.Sizing.Fixed { pt: 40.0 } }, |mut v| {
             v.on_drag(|_ev| Option<NameBtnMsg>.None)
             v.text("dgt", "Drag", ui.StyleId.none())
+        })
+        v.stack("self_st", ui.Box { w: ui.Sizing.Fixed { pt: 120.0 }, h: ui.Sizing.Fixed { pt: 30.0 } }, |mut v| {
+            v.on_click(NameBtnMsg.Click)
+            v.text("ss_t", "Self", ui.StyleId.none())
+            v.rect("ss_hit", ui.Box { w: ui.Sizing.Fixed { pt: 80.0 }, h: ui.Sizing.Fixed { pt: 30.0 } })
+            v.on_click(NameBtnMsg.Click)
+        })
+        v.grid("g_btn", ui.Box { w: .Fixed(120.0), h: .Fixed(30.0) }, [ui.GridTrack.Fixed { pt: 120.0 }], |mut v| {
+            v.on_click(NameBtnMsg.Click)
+            v.text("gt", "Cell", ui.StyleId.none())
+        })
+        let l_at = ui.ListAt { end: 1, count: 1, ..ui.ListAt.none() }
+        v.list("l_btn", ui.Box { w: .Fixed(120.0), h: .Fixed(30.0) }, l_at, |mut v| {
+            v.on_click(NameBtnMsg.Click)
+            v.text("lt", "Row0", ui.StyleId.none())
         })
     })
 }
@@ -1651,7 +1667,7 @@ priv fn derived_stack_draw(_s: DerivedNamesApp, mut v: ui.View<NameBtnMsg>) {
 
 test "derived a11y labels respect clipping, backdrop occlusion, ownership, guards, and bounds" {
     let app = DerivedNamesApp {}
-    let w = ui.Scene.open<NameBtnMsg>(128u64, 400.0, 600.0)
+    let w = ui.Scene.open<NameBtnMsg>(128u64, 400.0, 760.0)
     w.prefer(.Instant)
     let sh = ui.FakeShell {}
     let _ = w.step_with(app, mut sh, ui.OutlineText {}, derived_names_draw)
@@ -1669,6 +1685,8 @@ test "derived a11y labels respect clipping, backdrop occlusion, ownership, guard
     assert w.a11y.speak(occ_btn) == "Keep, button"
 
     let bd = root.child("bd_st").child("bd")
+    assert w.a11y.node(root.child("bd_st").child("bg_t")) is .None
+    assert w.a11y.node(bd.child("bd_child")) is .Some(_)
     let .Some(bn) = w.a11y.node(bd) else { assert false; return }
     assert bn.label_len == 0u32
 
@@ -1693,6 +1711,20 @@ test "derived a11y labels respect clipping, backdrop occlusion, ownership, guard
     let drag_btn = root.child("drag_btn")
     let .Some(dgn) = w.a11y.node(drag_btn) else { assert false; return }
     assert dgn.label_len == 0u32
+
+    let self_st = root.child("self_st")
+    assert w.a11y.speak(self_st) == "Self, button"
+    let .Some(ssn) = w.a11y.node(self_st.child("ss_hit")) else { assert false; return }
+    assert ssn.label_len == 0u32
+
+    let g_btn = root.child("g_btn")
+    let .Some(gn) = w.a11y.node(g_btn) else { assert false; return }
+    assert gn.label_len == 0u32
+    assert w.a11y.node(g_btn.child("gt")) is .Some(_)
+    let l_btn = root.child("l_btn")
+    let .Some(ln) = w.a11y.node(l_btn) else { assert false; return }
+    assert ln.label_len == 0u32
+    assert w.a11y.node(l_btn.child("lt")) is .Some(_)
 
     // Paint-only alpha changes on a visible child clear and restore the derived label; toggling a
     // clipped-out child never reveals its hidden text.
@@ -1771,6 +1803,11 @@ test "derived a11y labels respect clipping, backdrop occlusion, ownership, guard
     assert append_derived_span(mut st2, a511, 0u32, 1u32, A11Y_DERIVED_LABEL_MAX_BYTES) == A11Y_DERIVED_LABEL_MAX_BYTES
     assert st2.bytes.len() == 510u64
 
+    let st3 = SemTree.new(4u64)
+    assert append_derived_span(mut st3, a511, 0u32, 510u32, 0u64) == 510u64
+    assert append_derived_span(mut st3, a511, 511u32, 2u32, 510u64) == A11Y_DERIVED_LABEL_MAX_BYTES
+    assert st3.bytes.len() == 510u64
+
     // Extreme finite f32 boxes whose x + w would overflow f32 to Inf still compare exactly.
     let outer_e = a11y_edges_from_rect(ui.Rect { x: 3.0e38, y: 0.0, w: 2.0e38, h: 1.0 })
     let inner_e = a11y_edges_from_rect(ui.Rect { x: 3.0e38, y: 0.0, w: 3.0e38, h: 1.0 })
@@ -1783,10 +1820,10 @@ test "derived a11y labels respect clipping, backdrop occlusion, ownership, guard
     let _ = ws.step_with(app, mut shs, ui.OutlineText {}, derived_stack_draw)
     let big0 = ui.key("sroot").child("big").index(0)
     let .Some(b0n) = ws.a11y.node(big0) else { assert false; return }
-    assert b0n.label_len > 0u32
+    assert b0n.label_len == 79u32
     let big39 = ui.key("sroot").child("big").index(39)
     let .Some(b39n) = ws.a11y.node(big39) else { assert false; return }
-    assert b39n.label_len > 0u32 && b39n.label_len <= 31u32
+    assert b39n.label_len == 31u32
     let sh_id = ui.key("sroot").child("small").child("sh")
     assert ws.a11y.speak(sh_id) == "Go, button"
 }
