@@ -428,6 +428,28 @@ test "otlp proto and json encode multi-scope tracestate batches with zero heap a
     assert dec.resource_spans[0u64].scope_spans[0u64].spans[0u64] == s1
     assert dec.resource_spans[0u64].scope_spans[1u64].spans[0u64] == s2
 
+    let doc_pair: std.json.Doc = std.json.Doc.parse_bytes(js_buf.view_of())?
+    let pair_root: std.json.DocNode = doc_pair.root()
+    let pair_rspans: std.json.DocNode = (pair_root.get("resourceSpans") ?? pair_root)
+    assert pair_rspans.len() == 1u64
+    let pair_rs0: std.json.DocNode = (pair_rspans.at(0u64) ?? pair_rspans)
+    let pair_scopes: std.json.DocNode = (pair_rs0.get("scopeSpans") ?? pair_rs0)
+    assert pair_scopes.len() == 2u64
+    let pair_ss0: std.json.DocNode = (pair_scopes.at(0u64) ?? pair_scopes)
+    let pair_scope0: std.json.DocNode = (pair_ss0.get("scope") ?? pair_ss0)
+    assert (pair_scope0.get("name") ?? pair_scope0).as_str() == .Some("scope.a")
+    let pair_spans0: std.json.DocNode = (pair_ss0.get("spans") ?? pair_ss0)
+    assert pair_spans0.len() == 1u64
+    let pair_span0: std.json.DocNode = (pair_spans0.at(0u64) ?? pair_spans0)
+    assert (pair_span0.get("name") ?? pair_span0).as_str() == .Some("op-a")
+    let pair_ss1: std.json.DocNode = (pair_scopes.at(1u64) ?? pair_scopes)
+    let pair_scope1: std.json.DocNode = (pair_ss1.get("scope") ?? pair_ss1)
+    assert (pair_scope1.get("name") ?? pair_scope1).as_str() == .Some("scope.b")
+    let pair_spans1: std.json.DocNode = (pair_ss1.get("spans") ?? pair_ss1)
+    assert pair_spans1.len() == 1u64
+    let pair_span1: std.json.DocNode = (pair_spans1.at(0u64) ?? pair_spans1)
+    assert (pair_span1.get("name") ?? pair_span1).as_str() == .Some("op-b")
+
     // > 32 distinct scopes exercises the general multi-scope fallback cleanly for both Proto and JSON
     let many: Vec<SpanData> = Vec.with_capacity<SpanData>(35u64)
     for i in 0..35u64 {
@@ -435,11 +457,26 @@ test "otlp proto and json encode multi-scope tracestate batches with zero heap a
     }
     let wire_many: Vec<u8> = encode_spans_proto(res, many.view_of())
     let dec_many: ExportTraceRequest = decode_export_trace_request(wire_many.view_of())?
+    assert dec_many.resource_spans.len() == 1u64
     assert dec_many.resource_spans[0u64].scope_spans.len() == 35u64
 
     let json_many: str = encode_spans_json(res, many.view_of())
     let doc_many: std.json.Doc = std.json.Doc.parse(json_many)?
-    let _ = doc_many.root()
+    let many_root: std.json.DocNode = doc_many.root()
+    let many_rspans: std.json.DocNode = (many_root.get("resourceSpans") ?? many_root)
+    assert many_rspans.len() == 1u64
+    let many_rs0: std.json.DocNode = (many_rspans.at(0u64) ?? many_rspans)
+    let many_scopes: std.json.DocNode = (many_rs0.get("scopeSpans") ?? many_rs0)
+    assert many_scopes.len() == 35u64
+    for i in 0..35u64 {
+        let ss: std.json.DocNode = (many_scopes.at(i) ?? many_scopes)
+        let sc: std.json.DocNode = (ss.get("scope") ?? ss)
+        assert (sc.get("name") ?? sc).as_str() == .Some("scope-$i")
+        let spans: std.json.DocNode = (ss.get("spans") ?? ss)
+        assert spans.len() == 1u64
+        let sp: std.json.DocNode = (spans.at(0u64) ?? spans)
+        assert (sp.get("name") ?? sp).as_str() == .Some("op-$i")
+    }
 }
 
 test "otlp proto decoder enforces SpanFlags bit-8 HAS_IS_REMOTE mask" {
@@ -520,6 +557,7 @@ test "otlp http retries transient POST transport errors refuses permanent TLS er
         ))
 
     provide { std.sys.Clock.Fixed, http.Client.Stub(move stub_cfg) } {
+        http.ClientStubCtrl.clear_requests()
         let exp_tr: OtlpHttpExporter = OtlpHttpExporter.new(OtlpHttpConfig {
             endpoint: "http://collector.local:4318/v1/transport-err",
             max_retries: 2u32,
@@ -528,7 +566,9 @@ test "otlp http retries transient POST transport errors refuses permanent TLS er
         })
         let r_tr: Result<ExportResponse, Error> = try { exp_tr.export_spans(res, [s1.clone()])? }
         assert r_tr is .Err(Error.Http { retryable: true, .. })
+        assert http.ClientStubCtrl.request_count() == 3u64
 
+        http.ClientStubCtrl.clear_requests()
         let exp_to: OtlpHttpExporter = OtlpHttpExporter.new(OtlpHttpConfig {
             endpoint: "http://collector.local:4318/v1/timeout-err",
             max_retries: 1u32,
@@ -537,13 +577,16 @@ test "otlp http retries transient POST transport errors refuses permanent TLS er
         })
         let r_to: Result<ExportResponse, Error> = try { exp_to.export_spans(res, [s1.clone()])? }
         assert r_to is .Err(Error.Http { retryable: true, .. })
+        assert http.ClientStubCtrl.request_count() == 2u64
 
+        http.ClientStubCtrl.clear_requests()
         let exp_tls: OtlpHttpExporter = OtlpHttpExporter.new(OtlpHttpConfig {
             endpoint: "http://collector.local:4318/v1/tls-err",
             max_retries: 3u32,
         })
         let r_tls: Result<ExportResponse, Error> = try { exp_tls.export_spans(res, [s1])? }
         assert r_tls is .Err(Error.Http { retryable: false, .. })
+        assert http.ClientStubCtrl.request_count() == 1u64
     }
 
     // Endpoint normalization with query strings & case-insensitive whitespace-trimmed env vars
