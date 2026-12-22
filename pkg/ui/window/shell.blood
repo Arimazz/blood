@@ -60,7 +60,7 @@ pub struct Window {
 
 priv fn new_window_shell(move core: ui.engine.ShellCore, mode: ui.SurfaceMode, caps: ui.Capabilities) -> ui.Window {
     let handle = core.host_handle()
-    let live_box = if handle == 0u64 { 0u64 } else { std.hot.box_new<Vec<LiveRelayoutBox>>(Vec.with_capacity<LiveRelayoutBox>(1u64)) }
+    let live_box = if handle == 0u64 || mode is ui.SurfaceMode.Headless { 0u64 } else { std.hot.box_new<Vec<LiveRelayoutBox>>(Vec.with_capacity<LiveRelayoutBox>(1u64)) }
     ui.Window {
         core: move core
         mode
@@ -457,7 +457,8 @@ priv fn live_relayout_apply(mut st: LiveRelayoutBox, target_host: u64, modal_ev:
 }
 
 priv fn can_live_relayout<Msg>(sh: ui.Window, w: ui.Scene<Msg>) -> bool {
-    w.auto_confirm && !(w.pending is .Rebuild(_)) && !springing(w) && !w.needs_routes_step() && w.slab.v.decl.len() > 0u64
+    !(sh.mode is ui.SurfaceMode.Headless)
+        && w.auto_confirm && !(w.pending is .Rebuild(_)) && !springing(w) && !w.needs_routes_step() && w.slab.v.decl.len() > 0u64
         && !w.slab.v.reads_viewport && !w.measure_host_changed(sh.host_text())
         && w.slab.v.decl.surfaces.len() == 0u64 && w.slab.shown.surfaces.len() == 0u64
         && w.input_pending_leave is .None
@@ -469,6 +470,7 @@ priv fn can_live_relayout<Msg>(sh: ui.Window, w: ui.Scene<Msg>) -> bool {
 /// and `draw` did not depend on viewport dimensions or host any `View.surface` slots.
 /// Callers that manage `Cmds.after` through the poll timeout (such as `ui.app.Runner`) pass
 /// `wake_timers = false` so live resize does not re-arm the display link for future timers.
+/// `SurfaceMode.Headless` windows skip live relayout and never allocate a `live_box`.
 pub fn Window.poll_window<Msg>(
     mut sh: ui.Window,
     wait_ms: u64,
@@ -667,6 +669,7 @@ priv fn make_spare_live_box() -> LiveRelayoutBox {
 /// Flushes pending IME state on `sh` and, if `sh`/`w` are eligible for synchronous live
 /// relayout (and `sh.host_handle()` is not already parked in `p`), moves their slab state
 /// into `p` (replacing `sh`/`w` with empty placeholders until `unpark_last`) and returns `true`.
+/// `SurfaceMode.Headless` windows are excluded and never allocate a pool box.
 pub fn LiveRelayoutPool.park<Msg>(
     mut p: ui.LiveRelayoutPool,
     mut sh: ui.Window,
@@ -1352,6 +1355,7 @@ fn Window.needs_active_disarm(sh: ui.Window, active: bool) -> bool {
 /// Closes the native window if open. When the host rejects close (for example
 /// `ui.engine.CLOSE_WRONG_THREAD`), `is_open()` remains `true` and live frame state,
 /// `live_box`, staged accessibility updates, overlay hits, and cursor stay intact for retry.
+/// `SurfaceMode.Headless` windows allocate no `live_box` and close safely after external serialization.
 @budget(max_heap_allocs: 0)
 pub fn Window.close(mut sh: ui.Window) needs { ui.WindowHost } {
     if sh.core.close_host() || !sh.core.is_open() {
