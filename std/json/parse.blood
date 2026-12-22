@@ -225,15 +225,13 @@ priv fn skip_ws_slow(bytes: [u8], at: u64) -> u64 {
     i
 }
 
-/// Scan one block of space or tab indentation after a newline. A mixed line
-/// ending, longer run or short tail continues with the full RFC whitespace set.
+/// Scan one block of space indentation after a newline. Tabs, a mixed line
+/// ending, longer runs or short tails continue with the full RFC whitespace set.
 @inline(always) @overflow(wrap)
 priv fn skip_indent(bytes: [u8], p: u64) -> u64 {
     let n: u64 = bytes.len
     if n >= 32 && p <= n - 32 {
-        let line = std.simd.u8x32.load(bytes, p)
-        let indent = (line == std.simd.u8x32.splat(' ')) | (line == std.simd.u8x32.splat('\t'))
-        let non0 = indent.bitmask() ^ 0xffff_ffffu32
+        let non0 = (std.simd.u8x32.load(bytes, p) == std.simd.u8x32.splat(' ')).bitmask() ^ 0xffff_ffffu32
         if non0 != 0u32 {
             let j: u64 = p + non0.trailing_zeros().to_u64()
             if bytes[j] > ' ' { return j }
