@@ -14,6 +14,9 @@ namespace ratelimit
 pub struct Limiter {
     priv params: RateParams,
     priv state: BucketState,
+    priv rate_change_count: u8 = 0u8,
+    priv prev_rate_change_ns: u64 = 0u64,
+    priv rate_change_ns: u64 = 0u64,
 }
 
 /// Creates a new full [[Limiter]] with the given `config`.
@@ -22,6 +25,9 @@ pub fn Limiter.new(config: Config) -> Limiter {
     Limiter {
         params: rate_params_new(config),
         state: bucket_state_new(),
+        rate_change_count: 0u8,
+        prev_rate_change_ns: 0u64,
+        rate_change_ns: 0u64,
     }
 }
 
@@ -90,7 +96,15 @@ pub fn Limiter.reserve_n(
 /// violating pacing for subsequent reservations.
 @inline
 pub fn Limiter.cancel(mut lim: Limiter, now_ns: u64, reservation: Reservation) {
-    bucket_cancel(lim.params, mut lim.state, now_ns, reservation)
+    bucket_cancel_with_rate_history(
+        lim.params,
+        mut lim.state,
+        now_ns,
+        reservation,
+        lim.rate_change_count,
+        lim.prev_rate_change_ns,
+        lim.rate_change_ns,
+    )
 }
 
 /// Returns the number of whole tokens currently available at `now_ns` (`std.u64.MAX` for
@@ -122,7 +136,16 @@ pub fn Limiter.set_config(mut lim: Limiter, now_ns: u64, config: Config) {
     // Capture current state at `now_ns` under `old_p`.
     let eff_now: u64 = if now_ns > lim.state.last_ns { now_ns } else { lim.state.last_ns }
     let rc_changed: bool = old_p.rate != new_p.rate
-    let (rc_count, rc_prev, rc_ns): (u8, u64, u64) = bucket_next_rate_change(lim.state, rc_changed, eff_now)
+    let (rc_count, rc_prev, rc_ns): (u8, u64, u64) = bucket_next_rate_change(
+        lim.rate_change_count,
+        lim.prev_rate_change_ns,
+        lim.rate_change_ns,
+        rc_changed,
+        eff_now,
+    )
+    lim.rate_change_count = rc_count
+    lim.prev_rate_change_ns = rc_prev
+    lim.rate_change_ns = rc_ns
     if old_p.rate.is_unlimited() {
         // Was full / unlimited -> starts full under new config.
         lim.params = new_p
@@ -133,9 +156,6 @@ pub fn Limiter.set_config(mut lim: Limiter, now_ns: u64, config: Config) {
             debt_rem: 0,
             last_event_hi: 0,
             last_event_ns: eff_now,
-            rate_change_count: rc_count,
-            prev_rate_change_ns: rc_prev,
-            rate_change_ns: rc_ns,
         }
         return
     }
@@ -150,9 +170,6 @@ pub fn Limiter.set_config(mut lim: Limiter, now_ns: u64, config: Config) {
             debt_rem: 0,
             last_event_hi: 0,
             last_event_ns: eff_now,
-            rate_change_count: rc_count,
-            prev_rate_change_ns: rc_prev,
-            rate_change_ns: rc_ns,
         }
         return
     }
@@ -169,9 +186,6 @@ pub fn Limiter.set_config(mut lim: Limiter, now_ns: u64, config: Config) {
             debt_rem: new_debt.rem,
             last_event_hi: 0,
             last_event_ns: eff_now,
-            rate_change_count: rc_count,
-            prev_rate_change_ns: rc_prev,
-            rate_change_ns: rc_ns,
         }
         return
     }
@@ -226,9 +240,6 @@ pub fn Limiter.set_config(mut lim: Limiter, now_ns: u64, config: Config) {
         debt_rem: new_debt.rem,
         last_event_hi: ev_hi,
         last_event_ns: ev_lo,
-        rate_change_count: rc_count,
-        prev_rate_change_ns: rc_prev,
-        rate_change_ns: rc_ns,
     }
 }
 

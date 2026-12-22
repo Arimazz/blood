@@ -212,6 +212,9 @@ test "Limiter handles zero rate, burst=0, unlimited rate, and live reconfigurati
     lim.set_rate(0, must_rate_every(10))
     assert lim.allow_n(0, 2)
     assert lim.check(0) == .Denied { retry_after_ns: 10 }
+    // Two rate changes at the same instant keep rate_change_count at 1.
+    lim.set_rate(0, must_rate_every(20))
+    assert lim.rate_change_count == 1u8
 
     // Reset restores full burst.
     lim.reset()
@@ -685,7 +688,7 @@ test "Limiter cancel after set_rate compares in common rate basis near u64.MAX" 
     let ev_hi: u64 = tri_lim.state.last_event_hi
     let ev_lo: u64 = tri_lim.state.last_event_ns
     tri_lim.cancel(std.u64.MAX, tri_c)
-    assert tri_lim.state.rate_change_count == 2u8
+    assert tri_lim.rate_change_count == 2u8
     assert tri_lim.state.last_event_hi == ev_hi && tri_lim.state.last_event_ns == ev_lo
 }
 
