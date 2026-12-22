@@ -697,6 +697,11 @@ test "Limiter cancel after set_rate compares in common rate basis near u64.MAX" 
     assert tri_lim.prev_rate_change_ns == 0u64
     assert tri_lim.rate_change_ns == 0u64
     assert tri_lim == Limiter.new(tri_lim.config())
+    tri_lim.set_rate(std.u64.MAX, Rate.unlimited())
+    assert tri_lim.rate_change_count == 0u8 && tri_lim.prev_rate_change_ns == 0u64
+    assert tri_lim.rate_change_ns == 0u64
+    tri_lim.set_rate(100u64, must_rate_every(100))
+    assert tri_lim.rate_change_count == 1u8 && tri_lim.rate_change_ns == 100u64
 }
 
 test "Limiter cancel after set_rate at t=0 preserves non-saturating after_ev semantics" {

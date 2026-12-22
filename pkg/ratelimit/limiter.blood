@@ -146,7 +146,7 @@ pub fn Limiter.set_config(mut lim: Limiter, now_ns: u64, config: Config) {
     lim.rate_change_ns = rc_ns
     if new_p.rate.is_unlimited() {
         lim.params = new_p
-        lim.state = bucket_state_new()
+        lim.reset()
         return
     }
     if old_p.rate.is_unlimited() {
