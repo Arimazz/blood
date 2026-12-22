@@ -1115,7 +1115,9 @@ priv fn bind_query(mut q: Query, t: TableRef) fails { Error } {
     }
     if q.order.len() == 1 && !q.has_agg && !has_win(q) && !q.distinct && t.root != 0 {
         let oe: ExprId = q.order[0].expr
-        let target: ExprId = if q.exprs[oe.raw].kind is .Alias(inner) && q.exprs[oe.raw].collate is .None { inner } else { oe }
+        let is_sub: bool = (q.exprs[oe.raw].hint & (EXPR_HINT_SCALAR_SUB | EXPR_HINT_LIFTED_IN)) != 0 ||
+            find_sub_by_target(q, oe) is .Some
+        let target: ExprId = if !is_sub && q.exprs[oe.raw].kind is .Alias(inner) && q.exprs[oe.raw].collate is .None { inner } else { oe }
         let kind: ExprKind = q.exprs[target.raw].kind
         if kind is .Rowid || (kind is .Col(c) && is_rowid_col(t, c)) {
             q.row_order = .Some(q.order[0].desc)
