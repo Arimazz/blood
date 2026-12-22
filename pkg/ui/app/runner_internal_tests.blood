@@ -1522,14 +1522,6 @@ test "Runner diff_window_props set_theme and multi-window poll_and_begin_route" 
             rr.live[0u64].session.scene.slab.v.reads_viewport = true
             assert rr.live_pool.box_id() == 0u64
             assert rr.poll_and_begin_route() is .Done
-            // Headless windows are excluded from live relayout: no pool box or per-window live_box.
-            assert rr.live_pool.box_id() == 0u64
-            assert rr.live[0u64].sh.live_box == 0u64 && rr.live[1u64].sh.live_box == 0u64
-            rr.ev_i = rr.ev_n
-            rr.phase = .Idle
-            rr.live[0u64].sh.mode = ui.SurfaceMode.Standard {}
-            rr.live[1u64].sh.mode = ui.SurfaceMode.Standard {}
-            assert rr.poll_and_begin_route() is .Done
             let pid: u64 = rr.live_pool.box_id()
             assert pid != 0u64
             assert rr.live.len() == 2u64
@@ -1548,8 +1540,6 @@ test "Runner diff_window_props set_theme and multi-window poll_and_begin_route" 
             assert rr.live[0u64].session.scene.slab.v.decl.len() > 0u64
             assert rr.live[1u64].session.scene.slab.v.decl.len() > 0u64
             assert rr.live[0u64].session.scene.slab.v.reads_viewport
-            rr.live[0u64].sh.mode = hmode
-            rr.live[1u64].sh.mode = hmode
             rr.close()
             assert rr.live_pool.box_id() == 0u64
             assert rr.live.len() == 0u64
@@ -2666,13 +2656,28 @@ test "close_live_slot and Runner.close retain still-open slots on rejected close
             let sh1_opened = sh1.is_open()
             if sh1_opened {
                 let _ = add_window_slot(mut r2, .Third, "T", spec2, move sh1)
+                let _ = r2.live[0u64].session.scene.step_with(TThemeApp {}, mut r2.live[0u64].sh, ui.OutlineText {}, theme_app_draw)
+                let _ = r2.live[2u64].session.scene.step_with(TThemeApp {}, mut r2.live[2u64].sh, ui.OutlineText {}, theme_app_draw)
+                r2.set_idle_wait_ms(0u64)
+                assert r2.poll_and_begin_route() is .Done
+                assert r2.live_pool.box_id() != 0u64
                 prune_closed_live_slots(mut r2)
                 assert r2.live.len() == 2u64 && r2.live[0u64].id == .Main && r2.live[1u64].id == .Third
+                assert r2.live_pool.box_id() != 0u64
+                // Poll syncs open session clocks to the host clock; isolate the close-time retention check.
+                r2.live[0u64].session.scene.now_ns = 9_000_000u64
+                r2.live[1u64].session.scene.now_ns = 9_000_000u64
+                r2.last_now_ns = 0u64
+                assert close_live_slot(mut r2, 0u64)
+                assert r2.live.len() == 1u64 && r2.live[0u64].id == .Third && r2.live[0u64].sh.is_open()
+                assert r2.live_pool.box_id() != 0u64
+                assert close_live_slot(mut r2, 0u64)
+                assert r2.live.is_empty() && r2.live_pool.box_id() == 0u64
             } else {
                 sh1.close()
+                assert close_live_slot(mut r2, 0u64)
+                assert !r2.live.is_empty() || !sh1_opened
             }
-            assert close_live_slot(mut r2, 0u64)
-            assert !r2.live.is_empty() || !sh1_opened
             assert r2.last_now_ns == 9_000_000u64
             assert r2.fds[0u64].host_seq == 0u64
             r2.close()

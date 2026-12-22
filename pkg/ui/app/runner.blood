@@ -457,6 +457,9 @@ priv fn finish_closed_live_slot<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>, ix
     let seq = r.live[ix].seq
     detach_fds_for_seq(mut r, seq)
     let _ = vec_remove_opt(mut r.live, ix)
+    if r.live.is_empty() {
+        r.live_pool.close()
+    }
     true
 }
 

@@ -957,6 +957,7 @@ test "SurfaceMode unified_toolbar and min_w_pt/min_h_pt defaults, headless live-
         let hmode = ui.SurfaceMode.Headless { min_w_pt: 220.0, min_h_pt: 140.0 }
         let sh = ui.Window.open(160.0, 100.0, "live-resize-headless", ui.tokens.Theme.Dark, hmode)
         assert sh.is_open()
+        assert sh.live_box == 0u64
         let app = CardApp { tag: 1u32, with_icon: false }
         let w = ui.Scene.open<CardMsg>(64, 220.0, 140.0)
         let k0 = w.step_with(app, mut sh, ui.OutlineText {}, card_app_draw)
@@ -975,6 +976,7 @@ test "SurfaceMode unified_toolbar and min_w_pt/min_h_pt defaults, headless live-
             let ev_s: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev_buf, 0u64, 4u64)
             sh.poll_window(0u64, mut ev_s, mut w, ui.OutlineText {})
         }
+        assert sh.live_box == 0u64
         let ev0 = std.buf.get<ui.engine.HostEvent>(ev_buf, 0u64)
         assert n1 == 1u64 && ev0.kind == ui.engine.EV_KEY && ev0.a == 13
         assert w.slab.v.vw == 320.0 && w.slab.v.vh == 210.0 && sh.core.presented == 2u64
@@ -1583,7 +1585,7 @@ test "headless Window skips live_box allocation and close stays safe" {
             assert opened.live_box == 0u64
             opened.close()
         }
-        // SurfaceMode.Headless never allocates live_box or a pool box, even with a non-zero handle.
+        // SurfaceMode.Headless allocates a live_box only transiently during poll_window and drops it on return.
         let hl = ui.Window.headless_with(.Dark, ui.SurfaceMode.Headless {}, ui.Capabilities.from_bits(ui.CAP_MAC_ALL))
         ui.engine.set_core_handle(mut hl.core, 42u64)
         let hw = ui.Scene.open<u64>(16u64, 120.0, 80.0)
@@ -1597,17 +1599,19 @@ test "headless Window skips live_box allocation and close stays safe" {
             hl.poll_window(0u64, mut ev_sl, mut hw, ui.OutlineText {})
         }
         assert hn == 0u64 && hl.live_box == 0u64
-        let hl_pool = ui.LiveRelayoutPool.empty()
-        assert !hl_pool.park(mut hl, mut hw, false, 2u64)
-        assert hl_pool.box_id() == 0u64
-        // The same eligible scene in Standard mode parks into the pool, proving the Headless exclusion is non-vacuous.
-        hl.mode = ui.SurfaceMode.Standard {}
-        assert hl_pool.park(mut hl, mut hw, false, 2u64)
-        assert hl_pool.box_id() != 0u64
-        hl_pool.unpark_last(mut hl, mut hw)
-        hl_pool.close()
-        assert hl_pool.box_id() == 0u64 && hl.live_box == 0u64
-        hl.mode = ui.SurfaceMode.Headless {}
+        // Standard retains its live_box across poll_window, and Window.close still drops it
+        // after the handle has already been detached (!is_open()).
+        let st = ui.Window.headless_with(.Dark, ui.SurfaceMode.Standard {}, ui.Capabilities.from_bits(ui.CAP_MAC_ALL))
+        ui.engine.set_core_handle(mut st.core, 42u64)
+        let sn = {
+            let ev_sl: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut hl_ev_buf, 0u64, 2u64)
+            st.poll_window(0u64, mut ev_sl, mut hw, ui.OutlineText {})
+        }
+        assert sn == 0u64 && st.live_box != 0u64
+        let _ = st.core.detach_host()
+        assert !st.is_open() && st.live_box != 0u64
+        st.close()
+        assert !st.is_open() && st.live_box == 0u64
         let _ = hl.core.detach_host()
         hl.close()
         assert hl.live_box == 0u64
@@ -1999,17 +2003,26 @@ test "ShellCore.close_host and Window.close enforce close-guard contract, idempo
         let detach_end = std.text.find_from(shell_b, "\n}\n", detach_ix) ?? 0
         assert detach_ix > 0 && detach_end > detach_ix
 
-        // Headless windows skip live_box allocation in new_window_shell and are excluded from live relayout.
+        // Headless windows skip initial live_box allocation in new_window_shell, allocate it only
+        // transiently in Window.poll_window, and drop it before returning; LiveRelayoutPool.close
+        // also refuses to trap when the hot box is owned by another thread.
         let nws_ix = shell_b.find("priv fn new_window_shell(") ?? 0
         let nws_end = std.text.find_from(shell_b, "\n}\n", nws_ix) ?? 0
         assert nws_ix > 0 && nws_end > nws_ix
         let nws: str = shell_b[nws_ix..nws_end].clone()
         assert nws.contains("handle == 0u64 || mode is ui.SurfaceMode.Headless")
-        let clr_ix = shell_b.find("priv fn can_live_relayout") ?? 0
-        let clr_end = std.text.find_from(shell_b, "\n}\n", clr_ix) ?? 0
-        assert clr_ix > 0 && clr_end > clr_ix
-        let clr: str = shell_b[clr_ix..clr_end].clone()
-        assert clr.contains("!(sh.mode is ui.SurfaceMode.Headless)")
+        let pw_ix = shell_b.find("pub fn Window.poll_window<Msg>") ?? 0
+        let pw_end = std.text.find_from(shell_b, "pub struct LiveRelayoutPool", pw_ix) ?? 0
+        assert pw_ix > 0 && pw_end > pw_ix
+        let pw: str = shell_b[pw_ix..pw_end].clone()
+        assert pw.contains("let drop_box = sh.mode is ui.SurfaceMode.Headless")
+        assert pw.contains("box_into_inner<Vec<LiveRelayoutBox>>(box_id)")
+        assert pw.contains("if drop_box { sh.live_box = 0u64 }")
+        let lrp_ix = shell_b.find("pub fn LiveRelayoutPool.close") ?? 0
+        let lrp_end = std.text.find_from(shell_b, "\n}\n", lrp_ix) ?? 0
+        assert lrp_ix > 0 && lrp_end > lrp_ix
+        let lrp: str = shell_b[lrp_ix..lrp_end].clone()
+        assert lrp.contains("try_box_drop<Vec<LiveRelayoutBox>>(p.box_id)")
 
         // Runner close/slot-retention contract: close the host before retiring the slot, keep open slots,
         // preserve open-slot order while pruning, and close the live pool only once no live slot remains.
@@ -2030,6 +2043,20 @@ test "ShellCore.close_host and Window.close enforce close-guard contract, idempo
         let fin_detach_ix = fin.find("detach_fds_for_seq") ?? 0
         let remove_ix = fin.find("vec_remove_opt") ?? 0
         assert open_guard_ix > 0 && open_guard_ix < fin_detach_ix && fin_detach_ix < remove_ix
+        let fin_pool_guard_ix = fin.find("if r.live.is_empty() {") ?? 0
+        let fin_pool_close_ix = fin.find("r.live_pool.close()") ?? 0
+        assert fin_pool_guard_ix > remove_ix && fin_pool_close_ix > fin_pool_guard_ix
+        let fin_pool_gap: str = fin[fin_pool_guard_ix..fin_pool_close_ix].clone()
+        assert !fin_pool_gap.contains("}")
+
+        let prn_ix = runner_b.find("priv fn prune_closed_live_slots<WinId, Msg>") ?? 0
+        let prn_end = std.text.find_from(runner_b, "\n}\n", prn_ix) ?? 0
+        assert prn_ix > 0 && prn_end > prn_ix
+        let prn: str = runner_b[prn_ix..prn_end].clone()
+        assert prn.contains("if r.live[wi].sh.is_open() {")
+        assert prn.contains("wi += 1u64")
+        assert prn.contains("vec_remove_opt(mut r.live, wi)")
+        assert !prn.contains("swap_remove")
 
         let keep_ix = runner_b.find("if !close_live_slot(mut r, wi) {") ?? 0
         let keep_end = std.text.find_from(runner_b, "} else {", keep_ix) ?? 0
