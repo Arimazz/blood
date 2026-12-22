@@ -639,7 +639,8 @@ priv fn bind_check_tvf_arg(q: Query, e: ExprId, max_col: u64, depth: u32) -> boo
         }
         .SetTest(x) => {
             let .Some((base, n, visit_probe)) = set_test_children(q, x) else {
-                return if x.id == std.u32.MAX { bind_check_tvf_arg(q, x.probe, max_col, depth + 1)? } else { true }
+                if x.id == std.u32.MAX { return bind_check_tvf_arg(q, x.probe, max_col, depth + 1)? }
+                fail Error.Corrupt
             }
             let hit = visit_probe && bind_check_tvf_arg(q, x.probe, max_col, depth + 1)?
             for k in 0..n {
@@ -654,6 +655,7 @@ priv fn bind_check_tvf_arg(q: Query, e: ExprId, max_col: u64, depth: u32) -> boo
 @derive(Copy)
 priv enum ExprScanMode {
     FnOrAgg,
+    EpHasFunc,
     EmptyInSub,
     EpCollInclAgg,
     Reaches(ExprId),
@@ -667,24 +669,46 @@ priv fn expr_matches_mode(q: Query, e: ExprId, depth: u32, mode: ExprScanMode) -
     if e.raw >= q.exprs.len() { return false }
     if mode is .EmptyInSub && (q.exprs[e.raw].hint & EXPR_HINT_EMPTY_IN_SUB) != 0 { return true }
     if mode is .EpCollInclAgg && q.exprs[e.raw].collate is .Some { return true }
+    if mode is .EpHasFunc {
+        if q.exprs[e.raw].collate is .Some { return false }
+        if !(q.exprs[e.raw].kind is .SetTest(_)) {
+            if find_sub_by_target(q, e) is .Some(si) {
+                let sub = q.subqueries[si]
+                if sub.row_count >= 2 && sub.row_pair == 0 {
+                    let n: u64 = sub_arg_count(sub)
+                    let base: u64 = sub.row_first.to_u64()
+                    if !expr_args_in_bounds(q.args.len(), base, n) { return true }
+                    for k in 0..n {
+                        if expr_matches_mode(q, q.args[base + k], depth + 1, mode) { return true }
+                    }
+                    return false
+                }
+                if sub.kind is .Membership(pe, _) {
+                    return expr_matches_mode(q, pe, depth + 1, mode)
+                }
+                return false
+            }
+        }
+    }
     if mode is .UnqualAlias(ci) && q.exprs[e.raw].kind is .Name(sp) {
         if q.exprs[e.raw].qualifier is .None && ci < q.cols.len() {
             if q.cols[ci].alias is .Some(alias) { return name_eq(span_str(q.lits.view_of(), sp), alias) }
         }
         return false
     }
+    let is_fn: bool = mode is .FnOrAgg | .EpHasFunc
     let deep: bool = match mode { .EmptyInSub | .Reaches(_) | .UnqualAlias(_) => true, _ => false }
     let next = depth + 1
     match q.exprs[e.raw].kind {
         .Agg(i) => {
-            if mode is .FnOrAgg { return true }
+            if is_fn { return true }
             let spec: AggArg = q.agg_args[i]
             (spec.arg is .Some(a) && expr_matches_mode(q, a, next, mode)) ||
                 (spec.separator is .Some(s) && expr_matches_mode(q, s, next, mode)) ||
                 (deep && spec.filter is .Some(fl) && expr_matches_mode(q, fl, next, mode))
         }
         .Win(i) => {
-            if mode is .FnOrAgg { return true }
+            if is_fn { return true }
             let w: WinExpr = q.windows[i]
             if w.func is .Agg {
                 if (w.agg.arg is .Some(a) && expr_matches_mode(q, a, next, mode)) ||
@@ -708,20 +732,20 @@ priv fn expr_matches_mode(q: Query, e: ExprId, depth: u32, mode: ExprScanMode) -
             false
         }
         .Call(c) => {
-            if mode is .FnOrAgg && !(c.func is .Cast | .SearchedCase | .SimpleCase | .BitNot) { return true }
+            if is_fn && !(c.func is .Cast | .SearchedCase | .SimpleCase | .BitNot) { return true }
             for k in 0..c.count.to_u64() {
                 if expr_matches_mode(q, q.args[c.first.to_u64() + k], next, mode) { return true }
             }
             false
         }
         .Like(x) => {
-            if mode is .FnOrAgg { return true }
+            if is_fn { return true }
             expr_matches_mode(q, x.operand, next, mode) ||
                 expr_matches_mode(q, x.pattern, next, mode) ||
                 (x.escape is .Some(es) && expr_matches_mode(q, es, next, mode))
         }
         .Bin(x) => {
-            if mode is .FnOrAgg && (x.op == OP_ARROW || x.op == OP_ARROW2) { return true }
+            if is_fn && (x.op == OP_ARROW || x.op == OP_ARROW2) { return true }
             expr_matches_mode(q, x.lhs, next, mode) || expr_matches_mode(q, x.rhs, next, mode)
         }
         .Neg(x) | .Not(x) | .Positive(x) | .Alias(x) => expr_matches_mode(q, x, next, mode),
@@ -752,6 +776,28 @@ priv fn expr_matches_mode(q: Query, e: ExprId, depth: u32, mode: ExprScanMode) -
 
 priv fn expr_has_fn_or_agg(q: Query, e: ExprId, depth: u32) -> bool {
     expr_matches_mode(q, e, depth, .FnOrAgg)
+}
+
+priv fn expr_has_ep_func(q: Query, e: ExprId, depth: u32) -> bool {
+    expr_matches_mode(q, e, depth, .EpHasFunc)
+}
+
+priv fn empty_in_has_ep_func(q: Query, e: ExprId) -> bool {
+    if e.raw.to_u64() >= q.exprs.len() { return true }
+    match q.exprs[e.raw].kind {
+        .InList(x) => expr_has_ep_func(q, x.operand, 0),
+        .SetTest(x) => {
+            let .Some((base, n, visit_probe)) = set_test_children(q, x) else {
+                return if x.id == std.u32.MAX { expr_has_ep_func(q, x.probe, 0) } else { true }
+            }
+            if visit_probe && expr_has_ep_func(q, x.probe, 0) { return true }
+            for k in 0..n {
+                if expr_has_ep_func(q, q.args[base + k], 0) { return true }
+            }
+            false
+        }
+        _ => expr_has_ep_func(q, e, 0),
+    }
 }
 
 priv fn expr_has_empty_in_sub(q: Query, e: ExprId, depth: u32) -> bool {
@@ -845,6 +891,7 @@ priv fn expression_facts(q: Query, t: TableRef, node: ExprNode) -> ExprFacts fai
         }
         .SetTest(x) => {
             let stc = set_test_children(q, x)
+            if stc is .None && x.id != std.u32.MAX { fail Error.Corrupt }
             if !(stc is .Some((_, _, false))) { depend(mut f, q, x.probe)? }
             if stc is .Some((base, n, _)) {
                 let set: Membership = q.sets[x.id]
@@ -874,8 +921,6 @@ priv fn expression_facts(q: Query, t: TableRef, node: ExprNode) -> ExprFacts fai
                         apply_expr_collate(mut f, row_test_explicit_coll(q.facts.view_of(), q.args.view_of(), x.kind, base, set.width.to_u64(), n))
                     }
                 }
-            } else if x.id != std.u32.MAX && x.id.to_u64() < q.sets.len() {
-                fail Error.Corrupt
             }
         }
         .Call(x) => {

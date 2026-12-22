@@ -243,15 +243,15 @@ priv fn revert_pending_cte(mut env: Scope, bi: u64) {
     }
 }
 
-priv fn restore_spec_pending(mut env: Scope, ids: [u64]) {
-    for bi in ids {
+priv fn restore_spec_pending(mut env: Scope, ids: [(u64, bool)]) {
+    for (bi, was_pending) in ids {
         if bi < env.temp_desc.len() && env.temp_desc[bi] is .Cached {
             let entry = std.mem.replace(mut env.temp_desc[bi], .Off)
             if entry is .Cached(sv) {
                 env.temp_desc[bi] = .Uncached(sv.had_outer)
                 apply_saved_cte(mut env, bi, move sv)
             }
-        } else {
+        } else if was_pending {
             revert_pending_cte(mut env, bi)
         }
     }
@@ -424,13 +424,14 @@ priv fn prepare_nested_mode(mut p: Pager, mut q: Query, s: Schema, mut env: Scop
         let saved_stmts: u64 = env.statements
         let saved_frag: u64 = env.fragments.len()
         let spec_desc: bool = allow_per_row && !has_outer_ref && ((env.pass is .Describe) || env.describe_only)
-        let spec_pending: Vec<u64> = []
+        let spec_pending: Vec<(u64, bool)> = []
         if skip_exec || spec_desc { env.describe_only = true }
         if spec_desc && !env.no_cte_cache && !env.tracking {
             for bi in 0..env.bindings.len() {
+                let was_pending: bool = bi >= saved_floor && env.bindings[bi].state is .Pending
                 let in_temp: bool = bi < env.temp_desc.len() && env.temp_desc[bi] is .Uncached(_)
-                if (bi >= saved_floor && env.bindings[bi].state is .Pending) || in_temp {
-                    spec_pending.push(bi)
+                if was_pending || in_temp {
+                    spec_pending.push((bi, was_pending))
                 }
             }
         }
